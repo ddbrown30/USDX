@@ -75,6 +75,7 @@ type
       SongPath:   IPath;
       ConfigFile: IPath;
       ScoreFile:  IPath;
+      Song:       IPath;
 
       Renderer: string;
 
@@ -98,6 +99,7 @@ const
   cMediaInterfaces = 'showinterfaces';
   cScoreSongPreview = 'scoresongpreview';
   cScoreBgMusic     = 'scorebgmusic';
+  cSong            = 'song';
 
 
 implementation
@@ -111,7 +113,7 @@ uses SysUtils,
 constructor TCMDParams.Create;
 begin
   inherited;
-  
+
   if FindCmdLineSwitch( cHelp ) or FindCmdLineSwitch( 'h' ) then
     ShowHelp();
 
@@ -139,6 +141,7 @@ begin
   writeln('  '+ Fmt(cCheckSongs) +' : Fully validate song files during startup');
   writeln('  '+ Fmt(cScoreSongPreview) +' : Play the just-sung song on the score screen (default: nothing plays)');
   writeln('  '+ Fmt(cScoreBgMusic) +' : Play the menu background track on the score screen (default: nothing plays)');
+  writeln('  '+ Fmt(cSong + ' <file>') +' : Sing only the given song file, then exit');
   writeln;
 
   platform.halt;
@@ -169,6 +172,7 @@ begin
   SongPath    := PATH_NONE;
   ConfigFile  := PATH_NONE;
   ScoreFile   := PATH_NONE;
+  Song        := PATH_NONE;
 end;
 
 {**
@@ -305,6 +309,16 @@ begin
         begin
           // write value to string
           ScoreFile := Path(ParamStr(I + 1));
+        end;
+      end
+
+      else if (Command = cSong) then
+      begin
+        // check if there is another parameter to get the value from
+        if (PCount > I) then
+        begin
+          // write value to string
+          Song := Path(ParamStr(I + 1)).GetAbsolutePath;
         end;
       end
 

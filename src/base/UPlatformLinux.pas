@@ -53,6 +53,7 @@ type
       function GetGameSharedPath : IPath; override;
       function GetGameUserPath   : IPath; override;
       function GetModifiableAssetPaths: IInterfaceList; override;
+      function CaptureHardwareBusy(): boolean; override;
       function GetWebsitePaths: IInterfaceList; override;
   end;
 
@@ -67,6 +68,84 @@ uses
 
 const
   {$I paths.inc}
+
+// first line of a text file, '' if it cannot be read
+function ReadFirstLine(const FileName: string): string;
+var
+  F: TextFile;
+begin
+  Result := '';
+  AssignFile(F, FileName);
+  {$I-}
+  Reset(F);
+  {$I+}
+  if (IOResult <> 0) then
+    Exit;
+  try
+    try
+      if not Eof(F) then
+        ReadLn(F, Result);
+    except
+      Result := '';
+    end;
+  finally
+    CloseFile(F);
+  end;
+end;
+
+{**
+ * The kernel lists every ALSA PCM in /proc/asound/pcm, e.g.
+ *   "02-00: ALC287 Analog : ALC287 Analog : playback 1 : capture 1"
+ * and the status of each capture substream in
+ * /proc/asound/cardC/pcmDc/subS/status, which is "closed" when nobody has it
+ * open. Readable by every user, nothing is opened.
+ * Anything that cannot be read (no ALSA, no /proc, no permission, read
+ * errors) counts as free, so a switch never waits because of the probe.
+ *}
+function TPlatformLinux.CaptureHardwareBusy(): boolean;
+var
+  F:     TextFile;
+  Line:  string;
+  Status: string;
+  Card, Device, SubCount, Sub, P: integer;
+begin
+  Result := false;
+  AssignFile(F, '/proc/asound/pcm');
+  {$I-}
+  Reset(F);
+  {$I+}
+  if (IOResult <> 0) then
+    Exit;
+  try
+    try
+      while not Eof(F) do
+      begin
+        ReadLn(F, Line);
+        P := Pos(': capture ', Line);
+        if (P = 0) or (Length(Line) < 5) then
+          continue;
+        Card := StrToIntDef(Copy(Line, 1, 2), -1);
+        Device := StrToIntDef(Copy(Line, 4, 2), -1);
+        SubCount := StrToIntDef(Trim(Copy(Line, P + Length(': capture '), MaxInt)), 0);
+        if (Card < 0) or (Device < 0) then
+          continue;
+        for Sub := 0 to SubCount-1 do
+        begin
+          Status := ReadFirstLine(Format('/proc/asound/card%d/pcm%dc/sub%d/status', [Card, Device, Sub]));
+          if (Status <> '') and (Status <> 'closed') then
+          begin
+            Result := true;
+            Exit;
+          end;
+        end;
+      end;
+    except
+      Result := false;
+    end;
+  finally
+    CloseFile(F);
+  end;
+end;
 
 procedure TPlatformLinux.Init;
 begin
@@ -98,7 +177,11 @@ begin
   if not UseLocalDirs then begin
     try
       // try to cd to the ExecutionDir -- this makes the stacktraces work when started from PATH
+      {$IFDEF FLATPAK}
+      chdir('/app/lib/debug/for-freepascal');
+      {$ELSE}
       chdir(LocalDir.ToNative());
+      {$ENDIF}
     except
       // this log statement is too early to be logged to the Error.log file, it'll only show up in stdout
       // Log.LogWarn('Cannot chdir to '+LocalDir.ToNative()+', stacktraces might be broken', 'TPlatformLinux.DetectLocalExecution');

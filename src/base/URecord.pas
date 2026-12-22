@@ -63,7 +63,15 @@ type
       fAnalysisBufferLock: PSDL_Mutex;
       fAudioFormat: TAudioFormatInfo;
       Frequencies: TFrequencyArray;
-      Delays: TDelayArray;
+      Delays: TDelayArray;          // period of each halftone in analysis samples (rounded, for AMDF)
+      FractionalDelays: TFrequencyArray; // same, unrounded (for CAMDF)
+
+      // Capture rates of 88.2 kHz and above are averaged down by this factor
+      // before analysis, so the 4096-sample window stays ~85-93 ms long
+      // (at 192 kHz it would otherwise shrink to 21 ms).
+      fAnalysisDecimation: integer;
+      fDecimationSum:      integer;
+      fDecimationCount:    integer;
 
       function GetToneString: string; // converts a tone to its string representation;
 
@@ -112,34 +120,28 @@ const
   DEFAULT_SOURCE_NAME = '[Default]';
 
 type
-  TAudioInputSource = record
-    Name: UTF8String;
-  end;
-
   // soundcard input-devices information
   TAudioInputDevice = class
     public
       CfgIndex:      integer;   // index of this device in Ini.InputDeviceConfig
       Name:          UTF8String;    // soundcard name
-      Source:        array of TAudioInputSource; // soundcard input-sources
-      SourceRestore: integer;  // source-index that will be selected after capturing (-1: not detected)
-      MicSource:     integer;  // source-index of mic (-1: none detected)
 
       AudioFormat:     TAudioFormatInfo; // capture format info (e.g. 44.1kHz SInt16 stereo)
       CaptureChannel:  array of TCaptureBuffer; // sound-buffer references used for mono or stereo channel's capture data
+      ChannelName:     array of UTF8String; // optional channel names from the driver (e.g. ASIO), '' or missing if unknown
+      LastError:       UTF8String; // reason of the last failed Start(), shown to the user
 
       destructor Destroy; override;
 
       procedure LinkCaptureBuffer(ChannelIndex: integer; Sound: TCaptureBuffer);
+      // "2" or "2: <driver channel name>" (ChannelIndex counts from 0)
+      function ChannelLabel(ChannelIndex: integer): UTF8String;
 
       // TODO: add Open/Close functions so Start/Stop becomes faster
       //function Open():    boolean; virtual; abstract;
       //function Close():   boolean; virtual; abstract;
       function Start():   boolean; virtual; abstract;
       function Stop():    boolean; virtual; abstract;
-
-      function GetVolume(): single;        virtual; abstract;
-      procedure SetVolume(Volume: single); virtual; abstract;
   end;
 
   TBooleanDynArray = array of boolean;
@@ -193,15 +195,24 @@ type
     protected
       ScanMode: TAudioInputScanMode;
       SeenDeviceNames: array of UTF8String;
+      LastError: UTF8String;
 
       procedure PrepareDeviceScan(AScanMode: TAudioInputScanMode);
       function IsDeviceAssigned(const name: UTF8String): boolean;
+      function IsDeviceKnown(const name: UTF8String): boolean;
       function ShouldProbeDevice(const name: UTF8String): boolean;
       function UnifyDeviceName(const name: UTF8String; deviceIndex: integer): UTF8String;
     public
       function GetName: String;           virtual; abstract;
       function InitializeRecord(ScanMode: TAudioInputScanMode): boolean; virtual; abstract;
       function FinalizeRecord: boolean;   virtual;
+
+      function GetBackendIds(): TAudioInputBackendIds; virtual; abstract;
+      function SelectBackend(const Id: UTF8String): boolean; virtual; abstract;
+      function GetLastError(): UTF8String;
+      // devices the backend reported in the last scan, probed or not
+      function GetFoundDeviceCount(): integer;
+      function BackendKnownUnavailable(const Id: UTF8String; out Reason: UTF8String): boolean; virtual;
 
       procedure CaptureStart;
       procedure CaptureStop;
@@ -215,6 +226,8 @@ type
 implementation
 
 uses
+  UGraphic,
+  ULanguage,
   ULog,
   UNote;
 
@@ -236,10 +249,17 @@ end;
 destructor TAudioInputDevice.Destroy;
 begin
   Stop();
-  Source := nil;
   CaptureChannel := nil;
   FreeAndNil(AudioFormat);
   inherited Destroy;
+end;
+
+function TAudioInputDevice.ChannelLabel(ChannelIndex: integer): UTF8String;
+begin
+  Result := IntToStr(ChannelIndex+1);
+  if (ChannelIndex >= 0) and (ChannelIndex <= High(ChannelName)) and
+     (ChannelName[ChannelIndex] <> '') then
+    Result := Result + ': ' + ChannelName[ChannelIndex];
 end;
 
 procedure TAudioInputDevice.LinkCaptureBuffer(ChannelIndex: integer; Sound: TCaptureBuffer);
@@ -275,6 +295,7 @@ begin
   LogBuffer := TMemoryStream.Create;
   fAnalysisBufferLock := SDL_CreateMutex();
   AnalysisBufferSize := Length(AnalysisBuffer);
+  fAnalysisDecimation := 1;
 end;
 
 destructor TCaptureBuffer.Destroy;
@@ -309,9 +330,11 @@ end;
 
 procedure TCaptureBuffer.ProcessNewBuffer(Buffer: PByteArray; BufferSize: integer);
 var
-  BufferOffset: integer;
+  SampleOffset: integer;
   SampleCount:  integer;
-  i:            integer;
+  Samples:      PSmallIntArray;
+  Decimated:    array of SmallInt;
+  i, j:         integer;
 begin
   // apply software boost
   BoostBuffer(Buffer, BufferSize);
@@ -326,15 +349,36 @@ begin
     Exit;
 
   // process BufferArray
-  BufferOffset := 0;
-
+  Samples := PSmallIntArray(Buffer);
   SampleCount := BufferSize div SizeOf(SmallInt);
 
+  // average high capture rates down (see fAnalysisDecimation)
+  if (fAnalysisDecimation > 1) then
+  begin
+    SetLength(Decimated, SampleCount div fAnalysisDecimation + 1);
+    j := 0;
+    for i := 0 to SampleCount-1 do
+    begin
+      Inc(fDecimationSum, Samples^[i]);
+      Inc(fDecimationCount);
+      if (fDecimationCount = fAnalysisDecimation) then
+      begin
+        Decimated[j] := fDecimationSum div fAnalysisDecimation;
+        Inc(j);
+        fDecimationSum := 0;
+        fDecimationCount := 0;
+      end;
+    end;
+    Samples := PSmallIntArray(@Decimated[0]);
+    SampleCount := j;
+  end;
+
   // check if we have more new samples than we can store
+  SampleOffset := 0;
   if (SampleCount > Length(AnalysisBuffer)) then
   begin
     // discard the oldest of the new samples
-    BufferOffset := (SampleCount - Length(AnalysisBuffer)) * SizeOf(SmallInt);
+    SampleOffset := SampleCount - Length(AnalysisBuffer);
     SampleCount := Length(AnalysisBuffer);
   end;
 
@@ -346,8 +390,11 @@ begin
       AnalysisBuffer[i] := AnalysisBuffer[i+SampleCount];
 
     // copy new samples to analysis buffer
-    Move(Buffer[BufferOffset], AnalysisBuffer[Length(AnalysisBuffer)-SampleCount],
-         SampleCount * SizeOf(SmallInt));
+    if (SampleCount > 0) then
+    begin
+      Move(Samples^[SampleOffset], AnalysisBuffer[Length(AnalysisBuffer)-SampleCount],
+           SampleCount * SizeOf(SmallInt));
+    end;
 
   finally
     UnlockAnalysisBuffer();
@@ -422,13 +469,17 @@ end;
 
 procedure TCaptureBuffer.SetFrequenciesAndDelays;
 var
-  ToneIndex:   integer;
+  ToneIndex:    integer;
+  AnalysisRate: double;
 begin
+  // sample rate of the data in AnalysisBuffer
+  AnalysisRate := AudioFormat.SampleRate / fAnalysisDecimation;
   for ToneIndex := 0 to NumHalftones-1 do
   begin
     // Freq(ToneIndex) = 440 Hz * 2^((ToneIndex-33)/12) --> Freq(ToneIndex=0) = 65.4064 Hz = C2
     Frequencies[ToneIndex] := BaseToneFreq * Power(2, (ToneIndex-33)/12);
-    Delays[ToneIndex] := Round(AudioFormat.SampleRate/Frequencies[ToneIndex]);
+    FractionalDelays[ToneIndex] := AnalysisRate/Frequencies[ToneIndex];
+    Delays[ToneIndex] := Round(FractionalDelays[ToneIndex]);
   end;
 end;
 
@@ -490,22 +541,33 @@ end;
 //   D_C(\tau)=\sum_{n=0}^{N-1}|x(mod(n+\tau, N)) - x(n)|
 // where \tau = Delay, n = SampleIndex, N = AnalysisBufferSize, x = AnalysisBuffer
 // See: Equation (4) in http://www.utdallas.edu/~hxb076000/citing_papers/Muhammad%20Extended%20Average%20Magnitude%20Difference.pdf
+// The delay \tau is fractional: x(n+\tau) is linearly interpolated between
+// its two neighbouring samples. Whole-sample delays are off by up to half a
+// sample, which at 16 kHz is ~3% (half a semitone) for the highest notes.
 function TCaptureBuffer.CircularAverageMagnitudeDifference(): TCorrelationArray;
 var
   ToneIndex:   integer;
   Correlation: TCorrelationArray;
   SampleIndex: integer; // index of sample to analyze
+  Delay:       integer; // whole part of the delay
+  Frac:        real;    // fractional part of the delay
+  Mask:        integer;
+  Delayed:     real;
 begin
+  // Suggestion for calculation efficiency improvement from deuteragenie:
+  // Replacing 'i mod buffersize' by 'i & (buffersize-1)' when i is positive and buffersize is a power of two should speed the modulo compuation by 5x-10x
+  Mask := AnalysisBufferSize-1;
   // accumulate the magnitude differences for samples in AnalysisBuffer
   for ToneIndex := 0 to NumHalftones-1 do
   begin
     Correlation[ToneIndex] := 0;
+    Delay := Trunc(FractionalDelays[ToneIndex]);
+    Frac := FractionalDelays[ToneIndex] - Delay;
     for SampleIndex := 0 to (AnalysisBufferSize-1) do
     begin
-      // Suggestion for calculation efficiency improvement from deuteragenie:
-      // Replacing 'i mod buffersize' by 'i & (buffersize-1)' when i is positive and buffersize is a power of two should speed the modulo compuation by 5x-10x
-      //Correlation[ToneIndex] += Abs(AnalysisBuffer[(SampleIndex+Delays[ToneIndex]) mod AnalysisBufferSize] - AnalysisBuffer[SampleIndex]);
-      Correlation[ToneIndex] := Correlation[ToneIndex] + Abs(AnalysisBuffer[(SampleIndex+Delays[ToneIndex]) and (AnalysisBufferSize-1)] - AnalysisBuffer[SampleIndex]);
+      Delayed := (1-Frac) * AnalysisBuffer[(SampleIndex+Delay) and Mask] +
+                 Frac * AnalysisBuffer[(SampleIndex+Delay+1) and Mask];
+      Correlation[ToneIndex] := Correlation[ToneIndex] + Abs(Delayed - AnalysisBuffer[SampleIndex]);
     end;
     Correlation[ToneIndex] := Correlation[ToneIndex] / AnalysisBufferSize;
   end;
@@ -596,10 +658,15 @@ begin
   // and adjust it because capture buffers are always mono
   fAudioFormat.Channels := 1;
 
+  // keep the analysis rate in the 44.1-88.2 kHz range (see fAnalysisDecimation)
+  fAnalysisDecimation := Max(1, Trunc(fAudioFormat.SampleRate / 44100));
+  fDecimationSum := 0;
+  fDecimationCount := 0;
+
   if (Ini.VoicePassthrough = 1) then
   begin
     // TODO: map odd players to the left and even players to the right speaker
-    fVoiceStream := AudioPlayback.CreateVoiceStream(CHANNELMAP_FRONT, fAudioFormat);
+    fVoiceStream := AudioPlayback.CreateVoiceStream(fAudioFormat);
   end;
 end;
 
@@ -642,7 +709,24 @@ var
   channelCount:   integer;
   channelIndex:   integer;
   i:              integer;
+  seedCfg:        TInputDeviceConfig;
+  newDevices:     array of integer; // DeviceList indices not in the config yet
+  usedPlayers:    array of integer;
+
+  function PlayerUsed(Player: integer): boolean;
+  var
+    j: integer;
+  begin
+    Result := false;
+    for j := 0 to High(usedPlayers) do
+      if (usedPlayers[j] = Player) then
+        Exit(true);
+  end;
+
 begin
+  newDevices := nil;
+  usedPlayers := nil;
+
   // Input devices - append detected soundcards
   for deviceIndex := 0 to High(DeviceList) do
   begin
@@ -685,7 +769,6 @@ begin
       device.CfgIndex := High(Ini.InputDeviceConfig);
 
       deviceCfg.Name := Trim(device.Name);
-      deviceCfg.Input := 0;
       deviceCfg.Latency := LATENCY_AUTODETECT;
 
       channelCount := device.AudioFormat.Channels;
@@ -699,7 +782,49 @@ begin
         // It is better to force the user to configure the mics himself.
         deviceCfg.ChannelToPlayerMap[channelIndex] := CHANNEL_OFF;
       end;
+
+      SetLength(newDevices, Length(newDevices)+1);
+      newDevices[High(newDevices)] := deviceIndex;
     end;
+  end;
+
+  if (Length(newDevices) = 0) then
+    Exit;
+
+  // players already on a present device of this backend
+  for deviceIndex := 0 to High(DeviceList) do
+  begin
+    deviceCfg := @Ini.InputDeviceConfig[DeviceList[deviceIndex].CfgIndex];
+    for channelIndex := 0 to High(deviceCfg.ChannelToPlayerMap) do
+    begin
+      if (deviceCfg.ChannelToPlayerMap[channelIndex] <> CHANNEL_OFF) then
+      begin
+        SetLength(usedPlayers, Length(usedPlayers)+1);
+        usedPlayers[High(usedPlayers)] := deviceCfg.ChannelToPlayerMap[channelIndex];
+      end;
+    end;
+  end;
+
+  // A new device known under another audio input backend (e.g. after
+  // switching from PortAudio to SDL) takes over its player assignment,
+  // except for players that already have a microphone here.
+  for i := 0 to High(newDevices) do
+  begin
+    deviceCfg := @Ini.InputDeviceConfig[DeviceList[newDevices[i]].CfgIndex];
+    if not Ini.FindInputDeviceConfigInOtherBackends(deviceCfg.Name, seedCfg) then
+      continue;
+    for channelIndex := 0 to Min(Length(deviceCfg.ChannelToPlayerMap), Length(seedCfg.ChannelToPlayerMap))-1 do
+    begin
+      if (seedCfg.ChannelToPlayerMap[channelIndex] = CHANNEL_OFF) or
+         PlayerUsed(seedCfg.ChannelToPlayerMap[channelIndex]) then
+        continue;
+      deviceCfg.ChannelToPlayerMap[channelIndex] := seedCfg.ChannelToPlayerMap[channelIndex];
+      SetLength(usedPlayers, Length(usedPlayers)+1);
+      usedPlayers[High(usedPlayers)] := seedCfg.ChannelToPlayerMap[channelIndex];
+    end;
+    deviceCfg.Latency := seedCfg.Latency;
+    Log.LogStatus('Took over the player assignment of "' + deviceCfg.Name +
+        '" from another audio input backend', 'UpdateInputDeviceConfig');
   end;
 end;
 
@@ -808,7 +933,7 @@ end;
  *     Interleaved means that a right-channel sample follows a left-
  *     channel sample and vice versa (0:left[0],1:right[0],2:left[1],...).
  *   Length - number of bytes in Buffer
- *   Input - Soundcard-Input used for capture
+ *   InputDevice - device the data was captured from
  *}
 procedure TAudioInputProcessor.HandleMicrophoneData(Buffer: PByteArray; Size: integer; InputDevice: TAudioInputDevice);
 var
@@ -889,6 +1014,25 @@ procedure TAudioInputBase.PrepareDeviceScan(AScanMode: TAudioInputScanMode);
 begin
   ScanMode := AScanMode;
   SeenDeviceNames := nil;
+  LastError := '';
+end;
+
+function TAudioInputBase.GetLastError(): UTF8String;
+begin
+  Result := LastError;
+end;
+
+function TAudioInputBase.GetFoundDeviceCount(): integer;
+begin
+  // every enumerated input device passes UnifyDeviceName() before probing
+  Result := Length(SeenDeviceNames);
+end;
+
+function TAudioInputBase.BackendKnownUnavailable(const Id: UTF8String; out Reason: UTF8String): boolean;
+begin
+  // unknown until the backend is started
+  Reason := '';
+  Result := false;
 end;
 
 function TAudioInputBase.IsDeviceAssigned(const name: UTF8String): boolean;
@@ -918,9 +1062,30 @@ begin
   end;
 end;
 
-function TAudioInputBase.ShouldProbeDevice(const name: UTF8String): boolean;
+function TAudioInputBase.IsDeviceKnown(const name: UTF8String): boolean;
+var
+  DeviceIniIndex: integer;
 begin
-  Result := (ScanMode = aimFull) or IsDeviceAssigned(name);
+  Result := false;
+  for DeviceIniIndex := 0 to High(Ini.InputDeviceConfig) do
+  begin
+    if (Ini.InputDeviceConfig[DeviceIniIndex].Name = Trim(name)) then
+    begin
+      Result := true;
+      Exit;
+    end;
+  end;
+end;
+
+function TAudioInputBase.ShouldProbeDevice(const name: UTF8String): boolean;
+var
+  OtherCfg: TInputDeviceConfig;
+begin
+  // A device this backend has not seen yet is also opened if it has players
+  // under another backend: UpdateInputDeviceConfig takes them over (e.g. after
+  // a fallback at start to a backend that was never set up).
+  Result := (ScanMode = aimFull) or IsDeviceAssigned(name) or
+      (not IsDeviceKnown(name) and Ini.FindInputDeviceConfigInOtherBackends(Trim(name), OtherCfg));
 end;
 
 {*
@@ -935,9 +1100,12 @@ var
   DeviceCfg:    PInputDeviceConfig;
   DeviceUsed:   boolean;
   Player:       integer;
+  FailedDevices: UTF8String;
 begin
   if (Started) then
     CaptureStop();
+
+  FailedDevices := '';
 
   // reset buffers
   for S := 0 to High(AudioInputProcessor.Sound) do
@@ -971,12 +1139,22 @@ begin
     // start device if used
     if (DeviceUsed) then
     begin
-      //Log.BenchmarkStart(2);
-      Device.Start();
-      //Log.BenchmarkEnd(2);
-      //Log.LogBenchmark('Device.Start', 2) ;
+      Device.LastError := '';
+      if not Device.Start() then
+      begin
+        Log.LogError('Could not start "' + Device.Name + '": ' + Device.LastError, 'TAudioInputBase.CaptureStart');
+        if (FailedDevices <> '') then
+          FailedDevices := FailedDevices + ', ';
+        FailedDevices := FailedDevices + '"' + Device.Name + '"';
+        if (Device.LastError <> '') then
+          FailedDevices := FailedDevices + ' (' + Device.LastError + ')';
+      end;
     end;
   end;
+
+  // The other players keep working; tell the user which mic is silent.
+  if (FailedDevices <> '') and assigned(ScreenPopupError) then
+    ScreenPopupError.ShowPopup(Format(Language.Translate('AUDIO_INPUT_ERROR_DEVICE_START'), [FailedDevices]));
 
   Started := true;
 end;

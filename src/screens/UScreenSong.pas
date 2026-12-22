@@ -58,6 +58,12 @@ uses
 
 type
   TVisArr = array of integer;
+
+  TSongScreenState = record
+    SelectionKey: UTF8String;
+    SearchActive: boolean;
+  end;
+
   TScreenSong = class(TMenu)
     private
       Equalizer: Tms_Equalizer;
@@ -80,6 +86,7 @@ type
       LastPreviewStartTime: integer;
       LastChangeSoundTime: integer;
       LastScrollStopTime: integer;
+      BigCoverButton: integer; // -1 = not shared
 
       RandomSongOrder: CardinalArray;
       NextRandomSongIdx: cardinal;
@@ -95,6 +102,10 @@ type
       TextYear:     integer;
 
       MakeMedley:   boolean;
+      PartyMedleySelection: boolean;
+      PartyMedleySongCount: integer;
+      PartyPlaylistMode: TSongMode;
+      PartyPlaylistIndex: integer;
 
       //Video Icon Mod
       VideoIcon: cardinal;
@@ -109,6 +120,7 @@ type
 
       //Duet Icon
       DuetIcon:     cardinal;
+      // TODO: when reworking this, also see UDraw.GetPlayerTrackIndex
       DuetChange:   boolean;
 
       //Rap Icons
@@ -122,15 +134,9 @@ type
       SongCurrent:  real;
       SongTarget:   real;
 
-      HighSpeed:    boolean;
-      CoverFull:    boolean;
       CoverTime:    real;
 
-      CoverX:       integer;
-      CoverY:       integer;
       CoverW:       integer;
-      is_jump:      boolean; // Jump to Song Mod
-      is_jump_title:boolean; //Jump to SOng MOd-YTrue if search for Title
 
       //Scores
       TextScore:       integer;
@@ -148,6 +154,7 @@ type
 
       //Party Mod
       Mode: TSingMode;
+      PartyMode: TSingMode; // Selected mode to restore after a medley round.
 
       //party Statics (Joker)
       StaticTeam1Joker1: cardinal;
@@ -253,7 +260,6 @@ type
       function Draw: boolean; override;
       function FinishedMusic: boolean;
 
-      procedure WriteMessage(msg: UTF8String);
       procedure FadeMessage();
       procedure CloseMessage();
 
@@ -299,6 +305,8 @@ type
 
       procedure UnloadCover(NumberOfButtonInArray: integer);
       procedure LoadCover(NumberOfButtonInArray: integer);
+      procedure SetBigCover;
+      procedure DetachBigCover;
 
       procedure SongScore;
 
@@ -307,7 +315,10 @@ type
 
       //Medley
       function  EnsureMedleyData(SongIndex: integer; MinSource: TMedleySource): boolean;
+      function  GetMedleyCandidateSongs(MinSource: TMedleySource): TVisArr;
+      function  TakeRandomCandidate(var Candidates: TVisArr): integer;
       procedure StartMedley(NumSongs: integer; MinSource: TMedleySource);
+      function  StartPartyMedley(NumSongs: integer; IncludeCurrent: boolean): boolean;
       function  getVisibleMedleyArr(MinSource: TMedleySource): TVisArr;
 
       procedure ColorDuetNameSingers;
@@ -323,6 +334,14 @@ type
 
         procedure ResetRandomSongState;
       procedure ResetScrollList;
+
+      function  CanReloadSongs: boolean;
+      function  SaveState: TSongScreenState;
+      procedure RestoreState(const State: TSongScreenState);
+      procedure ApplyPartyPlaylistRestriction(SongID: integer = -1);
+      function PartyPlaylistRestrictionShown: boolean;
+      procedure OpenCategory(Cat: integer);
+      procedure SelectSong(Target: integer);
   end;
 
 implementation
@@ -344,11 +363,12 @@ uses
   Math;
 
 const
-  MAX_TIME = 30;
   MAX_MESSAGE = 3;
   MAX_TIME_MOUSE_SELECT = 800;
   CHANGE_SOUND_THROTTLE_MS = 200;
   PREVIEW_DEBOUNCE_MS = 150;
+  // Only open video shortly before it will be played
+  VIDEO_PREVIEW_DELAY_MS = 1000;
 
 // ***** Public methods ****** //
 function TScreenSong.EnsureMedleyData(SongIndex: integer; MinSource: TMedleySource): boolean;
@@ -373,6 +393,61 @@ begin
   end;
 
   Result := CatSongs.Song[SongIndex].Medley.Source >= MinSource;
+end;
+
+function TScreenSong.StartPartyMedley(NumSongs: integer; IncludeCurrent: boolean): boolean;
+var
+  Candidates: TVisArr;
+  Songs: TVisArr;
+  SongIndex: integer;
+begin
+  Result := false;
+  if NumSongs <= 0 then
+    Exit;
+
+  SetLength(Songs, 0);
+  if IncludeCurrent then
+  begin
+    if not EnsureMedleyData(Interaction, msCalculated) then
+    begin
+      ScreenPopupError.ShowPopup(Language.Translate('PARTY_MEDLEY_NOT_ENOUGH_SONGS'));
+      Exit;
+    end;
+
+    SetLength(Songs, 1);
+    Songs[0] := Interaction;
+  end;
+
+  Candidates := GetMedleyCandidateSongs(msCalculated);
+
+  while (Length(Songs) < NumSongs) and (Length(Candidates) > 0) do
+  begin
+    SongIndex := TakeRandomCandidate(Candidates);
+    if IncludeCurrent and (SongIndex = Interaction) then
+      Continue;
+
+    if EnsureMedleyData(SongIndex, msCalculated) then
+    begin
+      SetLength(Songs, Length(Songs) + 1);
+      Songs[High(Songs)] := SongIndex;
+    end;
+  end;
+
+  if Length(Songs) <> NumSongs then
+  begin
+    ScreenPopupError.ShowPopup(Language.Translate('PARTY_MEDLEY_NOT_ENOUGH_SONGS'));
+    Exit;
+  end;
+
+  PlaylistMedley.Song := Songs;
+  PlaylistMedley.NumMedleySongs := Length(Songs);
+  PlaylistMedley.CurrentMedleySong := 0;
+  MakeMedley := false;
+  PartyMedleySelection := false;
+  Mode := smMedley;
+  StopMusicPreview();
+  FadeTo(@ScreenSing);
+  Result := true;
 end;
 
 function TScreenSong.FreeListMode: boolean;
@@ -466,6 +541,128 @@ begin
 
 end;
 
+function TScreenSong.CanReloadSongs: boolean;
+begin
+  // medleys and party games keep indices into the current song list
+  Result := (Mode = smNormal) and
+            (not MakeMedley) and
+            (Length(PlaylistMedley.Song) = 0);
+end;
+
+// identifies the song by its file, because the indices change on a reload
+function SongSelectionKey(Song: TSong): UTF8String;
+begin
+  if Song.Main then
+    Result := 'category:' + Song.Artist
+  else if Assigned(Song.Path) and Assigned(Song.FileName) then
+    Result := 'song:' + Song.Path.Append(Song.FileName).ToUTF8
+  else
+    Result := '';
+end;
+
+function TScreenSong.SaveState: TSongScreenState;
+begin
+  Result.SelectionKey := '';
+  if (Interaction >= 0) and (Interaction <= High(CatSongs.Song)) then
+    Result.SelectionKey := SongSelectionKey(CatSongs.Song[Interaction]);
+  Result.SearchActive := (CatSongs.CatNumShow = -2);
+end;
+
+// must be called after OnShow and OnShowFinish
+procedure TScreenSong.RestoreState(const State: TSongScreenState);
+var
+  I, Target: integer;
+begin
+  Target := -1;
+  if (State.SelectionKey <> '') then
+  begin
+    for I := 0 to High(CatSongs.Song) do
+    begin
+      if SongSelectionKey(CatSongs.Song[I]) = State.SelectionKey then
+      begin
+        Target := I;
+        Break;
+      end;
+    end;
+  end;
+
+  if (PlaylistMan.CurPlayList <> -1) then
+  begin
+    PlaylistMan.SetPlayList(PlaylistMan.CurPlayList, Target);
+    Exit;
+  end;
+
+  if State.SearchActive then
+  begin
+    ScreenSongJumpto.ReapplyFilter;
+    if (Target <> -1) and CatSongs.Song[Target].Visible then
+      SkipTo(CatSongs.VisibleIndex(Target), Target, CatSongs.VisibleSongs);
+  end
+  else if (Target <> -1) then
+    SelectSong(Target);
+
+  // jump to the song instead of scrolling there
+  FixSelected;
+  SetScrollRefresh;
+end;
+
+procedure TScreenSong.OpenCategory(Cat: integer);
+begin
+  // otherwise ClickCategoryButton closes the category if it is already open
+  CatSongs.ShowCategoryList;
+  ShowCatTL(Cat);
+  CatSongs.ClickCategoryButton(Cat);
+end;
+
+procedure TScreenSong.ApplyPartyPlaylistRestriction(SongID: integer);
+begin
+  case PlaylistMan.Mode of
+    smCategory:
+      if (PlaylistMan.CurPlayList >= 0) and
+        (PlaylistMan.CurPlayList <= High(CatSongs.Song)) and
+        CatSongs.Song[PlaylistMan.CurPlayList].Main then
+        OpenCategory(PlaylistMan.CurPlayList);
+    smPlaylist:
+      PlaylistMan.SetPlayList(PlaylistMan.CurPlayList, SongID);
+  end;
+  FilterDuetsInPartyMode;
+end;
+
+function TScreenSong.PartyPlaylistRestrictionShown: boolean;
+begin
+  Result := true;
+
+  case PartyPlaylistMode of
+    smCategory:
+      if (PartyPlaylistIndex >= 0) and
+        (PartyPlaylistIndex <= High(CatSongs.Song)) and
+        CatSongs.Song[PartyPlaylistIndex].Main then
+        Result := CatSongs.CatNumShow = CatSongs.Song[PartyPlaylistIndex].OrderNum;
+    smPlaylist:
+      if (PartyPlaylistIndex >= 0) and
+        (PartyPlaylistIndex <= High(PlaylistMan.Playlists)) then
+        Result := (CatSongs.CatNumShow = -3) and
+          (PlaylistMan.CurPlayList = PartyPlaylistIndex);
+  end;
+end;
+
+procedure TScreenSong.SelectSong(Target: integer);
+var
+  Cat: integer;
+begin
+  if (Target < 0) or (Target > High(CatSongs.Song)) then
+    Exit;
+
+  Cat := Target - 1;
+  while (Cat >= 0) and not CatSongs.Song[Cat].Main do
+    Dec(Cat);
+  if (Cat >= 0) and not CatSongs.Song[Target].Main then
+    OpenCategory(Cat);
+
+  if CatSongs.Song[Target].Visible then
+    SkipTo(CatSongs.VisibleIndex(Target), Target, CatSongs.VisibleSongs);
+end;
+
 procedure TScreenSong.ParseInputNextHorizontal(PressedKey: cardinal; CharCode: UCS4Char; PressedDown: boolean);
 var
   SDL_ModState: word;
@@ -473,11 +670,11 @@ begin
   CloseMessage();
 
   SDL_ModState := SDL_GetModState and (KMOD_LSHIFT + KMOD_RSHIFT
-    + KMOD_LCTRL + KMOD_RCTRL + KMOD_LALT  + KMOD_RALT);
+    + LCTRL_MODIFIER + RCTRL_MODIFIER + KMOD_LALT  + KMOD_RALT);
 
   if (Songs.SongList.Count > 0) and (FreeListMode) then
   begin
-    if (SDL_ModState = KMOD_LCTRL) and (High(DLLMan.Websites) >= 0) then
+    if (SDL_ModState = LCTRL_MODIFIER) and (High(DLLMan.Websites) >= 0) then
     begin
       if (Ini.ShowWebScore < High(DLLMan.Websites)) then
         Ini.ShowWebScore := Ini.ShowWebScore + 1
@@ -511,11 +708,11 @@ begin
   CloseMessage();
 
   SDL_ModState := SDL_GetModState and (KMOD_LSHIFT + KMOD_RSHIFT
-    + KMOD_LCTRL + KMOD_RCTRL + KMOD_LALT  + KMOD_RALT);
+    + LCTRL_MODIFIER + RCTRL_MODIFIER + KMOD_LALT  + KMOD_RALT);
 
   if (Songs.SongList.Count > 0) and (FreeListMode) then
   begin
-    if (SDL_ModState = KMOD_LCTRL) and (High(DLLMan.Websites) >= 0) then
+    if (SDL_ModState = LCTRL_MODIFIER) and (High(DLLMan.Websites) >= 0) then
     begin
       if (Ini.ShowWebScore > 0) then
         Ini.ShowWebScore := Ini.ShowWebScore - 1
@@ -707,7 +904,7 @@ begin
   begin // Key Down
 
     SDL_ModState := SDL_GetModState and (KMOD_LSHIFT + KMOD_RSHIFT
-    + KMOD_LCTRL + KMOD_RCTRL + KMOD_LALT  + KMOD_RALT);
+    + LCTRL_MODIFIER + RCTRL_MODIFIER + KMOD_LALT  + KMOD_RALT);
 
     //Jump to Artist/Title
     if ((SDL_ModState and KMOD_LALT <> 0) and (FreeListMode)) then
@@ -831,7 +1028,7 @@ begin
     // **********************
     // * workaround for LCTRL+R: it should be changed when we have a solution for the
     // * CTRL+'A'..'Z' problem
-    if (SDL_ModState = KMOD_LCTRL) and (PressedKey = SDLK_R) then
+    if (SDL_ModState = LCTRL_MODIFIER) and (PressedKey = SDLK_R) then
       CharCode := UCS4Char('R');
     // **********************
 
@@ -992,49 +1189,21 @@ begin
                   Dec(I2);
                 if (I2 <= 0) then
                 begin
-                  // show cat in top left mod
-                  ShowCatTL (I);
-
                   Interaction := I;
-
-                  CatSongs.ShowCategoryList;
-                  CatSongs.ClickCategoryButton(I);
+                  OpenCategory(I);
                   SelectNext;
                   FixSelected;
                   break;
                 end;
               end;
             end
-            else if (SDL_ModState = KMOD_LCTRL) and (Ini.TabsAtStartup = 1) then // random in all categories
+            else if (SDL_ModState = LCTRL_MODIFIER) and (Ini.TabsAtStartup = 1) then // random in all categories
             begin
               repeat
                 I2 := Random(High(CatSongs.Song) + 1);
               until (not CatSongs.Song[I2].Main);
 
-              // search cat
-              for I := I2 downto 0 do
-              begin
-              if CatSongs.Song[I].Main then
-                break;
-              end;
-
-              // in I is now the categorie in I2 the song
-
-              // choose cat
-              CatSongs.ShowCategoryList;
-
-              // show cat in top left mod
-              ShowCatTL (I);
-
-              CatSongs.ClickCategoryButton(I);
-              SelectNext;
-
-              // Fix: not existing song selected:
-              //if (I + 1 = I2) then
-                Inc(I2);
-
-              // choose song
-              SkipTo(I2 - I);
+              SelectSong(I2);
             end
             else // random in one category
             begin
@@ -1116,6 +1285,30 @@ begin
       SDLK_BACKSPACE :
         begin
           CloseMessage();
+
+          if Party.bPartyGame and PartyMedleySelection and
+            (PartyPlaylistMode in [smCategory, smPlaylist]) then
+          begin
+            if not PartyPlaylistRestrictionShown then
+            begin
+              PlaylistMan.Mode := PartyPlaylistMode;
+              PlaylistMan.CurPlayList := PartyPlaylistIndex;
+              ApplyPartyPlaylistRestriction(Interaction);
+              FixSelected;
+              SetScrollRefresh;
+              Exit;
+            end;
+
+            PartyMedleySelection := false;
+            MakeMedley := false;
+            StopMusicPreview();
+            AudioPlayback.PlaySound(SoundLib.Back);
+            if PartyMode = smPartyTournament then
+              FadeTo(@ScreenPartyTournamentRounds)
+            else
+              FadeTo(@ScreenPartyNewRound);
+            Exit;
+          end;
 
           if (FreeListMode) then
           begin
@@ -1245,6 +1438,13 @@ begin
           ScreenPopupHelp.ShowPopup();
         end;
 
+      SDLK_F5:
+        begin
+          if CanReloadSongs then
+            RequestSongReload;
+          Exit;
+        end;
+
       SDLK_RETURN:
         begin
           CloseMessage();
@@ -1318,7 +1518,9 @@ begin
               else
                 if (Mode = smPartyClassic) then //PartyMode -> Show Menu
                 begin
-                  if (Ini.PartyPopup = 1) then
+                  if PartyMedleySelection and MakeMedley then
+                    ScreenSongMenu.MenuShow(SM_Medley)
+                  else if (Ini.PartyPopup = 1) then
                     ScreenSongMenu.MenuShow(SM_Party_Main)
                   else
                     Party.CallAfterSongSelect;
@@ -1326,7 +1528,10 @@ begin
 
                 if (Mode = smPartyFree) then
                 begin
-                  Party.CallAfterSongSelect;
+                  if PartyMedleySelection and MakeMedley then
+                    ScreenSongMenu.MenuShow(SM_Medley)
+                  else
+                    Party.CallAfterSongSelect;
                 end;
 
                 if (Mode = smPartyTournament) then
@@ -1402,7 +1607,7 @@ begin
           end
           else
           begin
-            if (SDL_ModState = KMOD_LCTRL) then
+            if (SDL_ModState = LCTRL_MODIFIER) then
             begin
             end
             else
@@ -1417,7 +1622,7 @@ begin
           end
           else
           begin
-            if (SDL_ModState = KMOD_LCTRL) then
+            if (SDL_ModState = LCTRL_MODIFIER) then
             begin
             end
             else
@@ -1433,7 +1638,7 @@ begin
           end
           else
           begin
-            if (SDL_ModState = KMOD_LCTRL) then
+            if (SDL_ModState = LCTRL_MODIFIER) then
             begin
             end
             else
@@ -1507,6 +1712,7 @@ begin
             SetScrollRefresh;
             LastSelectMouse := SDL_GetTicks;
             LastSelectTime := SDL_GetTicks;
+            LastScrollStopTime := SDL_GetTicks;
           end;
         end;
       end;
@@ -1590,6 +1796,7 @@ begin
             SetScrollRefresh;
             LastSelectMouse := SDL_GetTicks;
             LastSelectTime := SDL_GetTicks;
+            LastScrollStopTime := SDL_GetTicks;
           end;
         end;
       end;
@@ -1978,6 +2185,7 @@ begin
   LastPreviewStartTime := 0;
   LastChangeSoundTime := 0;
   LastScrollStopTime := 0;
+  BigCoverButton := -1;
 
   NextRandomSongIdx := High(cardinal);
   NextRandomSearchIdx := High(cardinal);
@@ -2124,6 +2332,8 @@ begin
   if (Length(Button) = 0) or (Length(CatSongs.Song) = 0) then
     Exit;
 
+  DetachBigCover;
+
   for B := 0 to High(Button) do
   begin
     if B > High(CatSongs.Song) then
@@ -2173,6 +2383,7 @@ begin
   StopMusicPreview();
   StopVideoPreview();
   PreviewOpened := -1;
+  LastPreviewStartTime := 0;
 
   //SetScrollRefresh;
 end;
@@ -2697,11 +2908,7 @@ end;
 
 procedure TScreenSong.SetChessboardScrollRefresh;
 begin
-  Statics[StaticActual].Texture.Free;
-  if (Button[Interaction].Texture.Name.IsUnset) then
-    Statics[StaticActual].Texture := Renderer.GetTexture(Skin.GetTextureFileName('SongCover'), TEXTURE_TYPE_PLAIN)
-  else
-    Statics[StaticActual].Texture := Renderer.LoadTexture(Button[Interaction].Texture.Name);
+  SetBigCover;
 
   Statics[StaticActual].Texture.Alpha := 1;
 
@@ -2772,11 +2979,7 @@ var
   SongID: array of integer;
   Alpha: real;
 begin
-  Statics[StaticActual].Texture.Free;
-  if (Button[Interaction].Texture.Name.IsUnset) then
-    Statics[StaticActual].Texture := Renderer.GetTexture(Skin.GetTextureFileName('SongCover'), TEXTURE_TYPE_PLAIN)
-  else
-    Statics[StaticActual].Texture := Renderer.LoadTexture(Button[Interaction].Texture.Name);
+  SetBigCover;
   Statics[StaticActual].Texture.Alpha := 1;
 
   Statics[StaticActual].Texture.X := Theme.Song.Cover.SelectX;
@@ -2980,6 +3183,7 @@ begin
     AudioPlayback.Stop;
 
   PreviewOpened := -1;
+  LastPreviewStartTime := 0;
   DuetChange := false;
   RapToFreestyle := false;
 
@@ -2988,22 +3192,15 @@ begin
 
   // reset Medley-Playlist
   SetLength(PlaylistMedley.Song, 0);
-  MakeMedley := false;
+  PartyMedleySelection := Party.bPartyGame and PartyMedleySelection;
+  MakeMedley := Party.bPartyGame and PartyMedleySelection;
 
   if Mode = smMedley then
     Mode := smNormal;
 
-  if Ini.Players <= 3 then PlayersPlay := Ini.Players + 1;
-  if Ini.Players  = 4 then PlayersPlay := 6;
-
   // The player-selection screen normally initializes Player. When players are
   // selected after the song, however, the song screen is shown first.
-  SetLength(Player, PlayersPlay);
-  for I := 0 to PlayersPlay - 1 do
-  begin
-    Player[I].Name := Ini.Name[I];
-    Player[I].Level := Ini.PlayerLevel[I];
-  end;
+  ScreenName.LoadPlayersFromIni(false);
 
   //Cat Mod etc
   if (Ini.TabsAtStartup = 1) and (CatSongs.CatNumShow = -1) then
@@ -3075,7 +3272,7 @@ begin
   isScrolling := true;
   CoverTime := 10;
 
-  if (PlaylistMan.CurPlayList <> -1) then
+  if (PlaylistMan.Mode = smPlaylist) and (PlaylistMan.CurPlayList <> -1) then
   begin
     if PlaylistMan.ReloadPlayList(PlaylistMan.CurPlayList) then
     begin
@@ -3091,7 +3288,9 @@ begin
 
   FilterDuetsInPartyMode; // in party mode
 
-  if (Mode = smPartyClassic) then
+  if Party.bPartyGame and PartyMedleySelection and (PlaylistMan.Mode = smCategory) then
+    ApplyPartyPlaylistRestriction
+  else if (Mode = smPartyClassic) then
     SelectRandomSong;
 
   SetScrollRefresh;
@@ -3172,7 +3371,17 @@ begin
      (SDL_GetTicks - LastScrollStopTime >= PREVIEW_DEBOUNCE_MS) then
   begin
     StartMusicPreview;
+    LastPreviewStartTime := SDL_GetTicks;
+  end;
+
+  if (not isScrolling) and (PreviewOpened = Interaction) and
+     (LastPreviewStartTime > 0) and
+     (SDL_GetTicks - LastPreviewStartTime >= VIDEO_PREVIEW_DELAY_MS) then
+  begin
+    LastPreviewStartTime := 0;
     StartVideoPreview;
+    if Assigned(fCurrentVideo) then
+      CoverTime := 1;
   end;
 
   {   //basisbit todo this block was auskommentiert
@@ -3763,7 +3972,7 @@ begin
   StopVideoPreview();
   PreviewOpened := -1;
   StartMusicPreview();
-  StartVideoPreview();
+  LastPreviewStartTime := SDL_GetTicks;
 end;
 
 procedure TScreenSong.SkipTo(Target: cardinal; TargetInteraction: integer = -1; VS: integer = -1);
@@ -3894,13 +4103,7 @@ begin
             end;
             // I is the cat number, I2 is the no of the song within this cat
 
-            // choose cat
-            CatSongs.ShowCategoryList;
-
-            // show cat in top left mod
-            ShowCatTL(I);
-
-            CatSongs.ClickCategoryButton(I);
+            OpenCategory(I);
             SelectNext;
 
             // choose song
@@ -3958,9 +4161,7 @@ begin
       smCategory:  // one category select category and select random song
         begin
 
-          CatSongs.ShowCategoryList;
-          CatSongs.ClickCategoryButton(PlaylistMan.CurPlayList);
-          ShowCatTL(PlaylistMan.CurPlayList);
+          OpenCategory(PlaylistMan.CurPlayList);
 
           SelectNext;
           FixSelected2;
@@ -4246,7 +4447,59 @@ procedure TScreenSong.UnloadCover(NumberOfButtonInArray: integer);
 begin
   // background texture (garbage disposal)
   if ((not Button[NumberOfButtonInArray].Texture.IsEmpty) and (Button[NumberOfButtonInArray].Texture.Name <> Skin.GetTextureFileName('SongCover'))) then
+  begin
+    if (NumberOfButtonInArray = BigCoverButton) then
+    begin
+      DetachBigCover;
+    end;
     Button[NumberOfButtonInArray].Texture.Release();
+  end;
+end;
+
+// Show the selected song's cover, reusing the tile texture when it is already loaded
+procedure TScreenSong.SetBigCover;
+var
+  Tex: TTexture;
+begin
+  Statics[StaticActual].Texture.Free;
+  BigCoverButton := -1;
+
+  if (Button[Interaction].Texture.Name.IsUnset) then
+  begin
+    Statics[StaticActual].Texture := Renderer.GetTexture(Skin.GetTextureFileName('SongCover'), TEXTURE_TYPE_PLAIN)
+  end
+  else if not Button[Interaction].Texture.IsEmpty then
+  begin
+    Tex := Button[Interaction].Texture.Clone();
+    Tex.ColR := 1;
+    Tex.ColG := 1;
+    Tex.ColB := 1;
+    Tex.Int := 1;
+    Statics[StaticActual].Texture := Tex;
+    BigCoverButton := Interaction;
+  end
+  else
+    Statics[StaticActual].Texture := Renderer.LoadTexture(Button[Interaction].Texture.Name);
+end;
+
+procedure TScreenSong.DetachBigCover;
+var
+  Shared, Own: TTexture;
+begin
+  if (BigCoverButton < 0) then
+    Exit;
+  BigCoverButton := -1;
+
+  Shared := Statics[StaticActual].Texture;
+  Own := Renderer.LoadTexture(Shared.Name);
+  Own.X := Shared.X;
+  Own.Y := Shared.Y;
+  Own.Z := Shared.Z;
+  Own.W := Shared.W;
+  Own.H := Shared.H;
+  Own.Alpha := Shared.Alpha;
+  Shared.Free;
+  Statics[StaticActual].Texture := Own;
 end;
 
 //Detailled Cover Loading. Loads the Detailed, uncached Cover of the Song Button
@@ -4268,6 +4521,75 @@ begin
 end;
 
 //start Medley round
+function TScreenSong.GetMedleyCandidateSongs(MinSource: TMedleySource): TVisArr;
+var
+  I: integer;
+  InPartyRestriction: boolean;
+begin
+  Result := nil;
+  SetLength(Result, 0);
+
+  for I := 0 to High(CatSongs.Song) do
+  begin
+    if Party.bPartyGame then
+    begin
+      case PlaylistMan.Mode of
+        smAll:
+          InPartyRestriction := true;
+        smCategory:
+          begin
+            InPartyRestriction := false;
+            if (PlaylistMan.CurPlayList >= 0) and
+              (PlaylistMan.CurPlayList <= High(CatSongs.Song)) then
+            begin
+              if CatSongs.Song[PlaylistMan.CurPlayList].Main then
+                InPartyRestriction :=
+                  CatSongs.Song[I].OrderNum = CatSongs.Song[PlaylistMan.CurPlayList].OrderNum;
+            end;
+          end;
+        smPlaylist:
+          begin
+            InPartyRestriction := false;
+            if (PlaylistMan.CurPlayList >= 0) and
+              (PlaylistMan.CurPlayList <= High(PlaylistMan.Playlists)) then
+              InPartyRestriction :=
+                PlaylistMan.GetIndexbySongID(I, PlaylistMan.CurPlayList) <> -1;
+          end;
+      end;
+
+      if CatSongs.Song[I].Main or CatSongs.Song[I].isDuet or
+        not InPartyRestriction then
+        Continue;
+    end
+    else
+    begin
+      if CatSongs.Song[Interaction].Main and CatSongs.Song[I].Main then
+        Continue;
+      if not CatSongs.Song[Interaction].Main and not CatSongs.Song[I].Visible then
+        Continue;
+    end;
+
+    if (MinSource <> msCalculated) and (CatSongs.Song[I].Medley.Source < MinSource) then
+      Continue;
+
+    SetLength(Result, Length(Result) + 1);
+    Result[Length(Result) - 1] := I;
+  end;
+end;
+
+function TScreenSong.TakeRandomCandidate(var Candidates: TVisArr): integer;
+var
+  CandidateIndex: integer;
+begin
+  if Length(Candidates) = 0 then
+    Exit(-1);
+
+  CandidateIndex := Random(Length(Candidates));
+  Result := Candidates[CandidateIndex];
+  Candidates[CandidateIndex] := Candidates[High(Candidates)];
+  SetLength(Candidates, Length(Candidates) - 1);
+end;
+
 procedure TScreenSong.StartMedley(NumSongs: integer; MinSource: TMedleySource);
   procedure AddSong(SongNr: integer);
   begin
@@ -4291,41 +4613,6 @@ procedure TScreenSong.StartMedley(NumSongs: integer; MinSource: TMedleySource);
     end;
     Result:=skipped;
   end;
-
-  function GetMedleyCandidateSongs(MinS: TMedleySource): TVisArr;
-  var
-    I: integer;
-  begin
-    Result := nil;
-    SetLength(Result, 0);
-
-    for I := 0 to High(CatSongs.Song) do
-    begin
-      if CatSongs.Song[Interaction].Main and CatSongs.Song[I].Main then
-        Continue;
-      if not CatSongs.Song[Interaction].Main and not CatSongs.Song[I].Visible then
-        Continue;
-      if (MinS <> msCalculated) and (CatSongs.Song[I].Medley.Source < MinS) then
-        Continue;
-
-      SetLength(Result, Length(Result) + 1);
-      Result[Length(Result) - 1] := I;
-    end;
-  end;
-
-  function TakeRandomCandidate(var Candidates: TVisArr): integer;
-  var
-    CandidateIndex: integer;
-  begin
-    if Length(Candidates) = 0 then
-      Exit(-1);
-
-    CandidateIndex := Random(Length(Candidates));
-    Result := Candidates[CandidateIndex];
-    Candidates[CandidateIndex] := Candidates[High(Candidates)];
-    SetLength(Candidates, Length(Candidates) - 1);
-  end;
-
 var
   CandidateSongs: TVisArr;
   SongNr: integer;
@@ -4362,7 +4649,7 @@ begin
   end
   else if MakeMedley then
   begin
-    if EnsureMedleyData(Interaction, MinSource) then
+    if not SongAdded(Interaction) and EnsureMedleyData(Interaction, MinSource) then
     begin
       AddSong(Interaction);
       PlaylistMedley.NumMedleySongs := Length(PlaylistMedley.Song);
@@ -4515,26 +4802,12 @@ begin
     Text[TextScoreUser].Text   := DataBase.ReadUser_Score(CatSongs.Song[Interaction].Artist, CatSongs.Song[Interaction].Title, DllMan.Websites[Ini.ShowWebScore].ID, Player[0].Level);
   end;
 
-  Text[TextMaxScoreLocal].Text   := IntToStr(DataBase.ReadMax_ScoreLocal(CatSongs.Song[Interaction].Artist, CatSongs.Song[Interaction].Title, Player[0].Level));
-  Text[TextMediaScoreLocal].Text := IntToStr(DataBase.ReadMedia_ScoreLocal(CatSongs.Song[Interaction].Artist, CatSongs.Song[Interaction].Title, Player[0].Level));
-  Text[TextScoreUserLocal].Text  := DataBase.ReadUser_ScoreLocal(CatSongs.Song[Interaction].Artist, CatSongs.Song[Interaction].Title, Player[0].Level);
+  Text[TextMaxScoreLocal].Text   := IntToStr(DataBase.ReadMax_ScoreLocal(CatSongs.Song[Interaction], Player[0].Level));
+  Text[TextMediaScoreLocal].Text := IntToStr(DataBase.ReadMedia_ScoreLocal(CatSongs.Song[Interaction], Player[0].Level));
+  Text[TextScoreUserLocal].Text  := DataBase.ReadUser_ScoreLocal(CatSongs.Song[Interaction], Player[0].Level);
 
 end;
 
-
-procedure TScreenSong.WriteMessage(msg: UTF8String);
-begin
-
-  MessageTime := SDL_GetTicks();
-
-  Statics[InfoMessageBG].Texture.Alpha := 1;
-  Text[InfoMessageText].Alpha := 1;
-
-  Statics[InfoMessageBG].Visible := true;
-  Text[InfoMessageText].Visible := true;
-  Text[InfoMessageText].Text := msg;
-
-end;
 
 procedure TScreenSong.FadeMessage();
 var

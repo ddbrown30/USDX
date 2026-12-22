@@ -1,3 +1,8 @@
+// UltraStar Deluxe - Karaoke Game
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Contains material translated from the FFmpeg C headers,
+// Copyright (c) the FFmpeg developers (LGPL-2.1-or-later).
+
 unit avcodec;
 
 {$IFDEF FPC}
@@ -20,33 +25,6 @@ uses
   rational,
   SysUtils,
   UConfig;
-
-const
-  (* Supported version by this header *)
-  LIBAVCODEC_MAX_VERSION_MAJOR   = 58;
-  LIBAVCODEC_MAX_VERSION_MINOR   = 134;
-  LIBAVCODEC_MAX_VERSION_RELEASE = 100;
-  LIBAVCODEC_MAX_VERSION = (LIBAVCODEC_MAX_VERSION_MAJOR * VERSION_MAJOR) +
-                           (LIBAVCODEC_MAX_VERSION_MINOR * VERSION_MINOR) +
-                           (LIBAVCODEC_MAX_VERSION_RELEASE * VERSION_RELEASE);
-
-  (* Min. supported version by this header *)
-  LIBAVCODEC_MIN_VERSION_MAJOR   = 58;
-  LIBAVCODEC_MIN_VERSION_MINOR   = 18;
-  LIBAVCODEC_MIN_VERSION_RELEASE = 100;
-  LIBAVCODEC_MIN_VERSION = (LIBAVCODEC_MIN_VERSION_MAJOR * VERSION_MAJOR) +
-                            (LIBAVCODEC_MIN_VERSION_MINOR * VERSION_MINOR) +
-                            (LIBAVCODEC_MIN_VERSION_RELEASE * VERSION_RELEASE);
-
-(* Check if linked versions are supported *)
-{$IF (LIBAVCODEC_VERSION < LIBAVCODEC_MIN_VERSION)}
-  {$MESSAGE Error 'Linked version of libavcodec is too old!'}
-{$IFEND}
-
-(* Check if linked version is supported *)
-{$IF (LIBAVCODEC_VERSION > LIBAVCODEC_MAX_VERSION)}
-  {$MESSAGE Error 'Linked version of libavcodec is not yet supported!'}
-{$IFEND}
 
 const
   FF_BUG_AUTODETECT = 1;

@@ -43,6 +43,7 @@ type
     private
       InitCount: integer; ///< keeps track of the number of Initialize/Terminate calls
     public
+      LastErrorText: UTF8String; // set if Initialize() failed
       constructor Create();
       class function GetInstance(): TAudioCore_Portaudio;
       function Initialize(): boolean;
@@ -75,13 +76,11 @@ const
 const
   ApiPreferenceOrder:
 {$IF Defined(MSWINDOWS)}
-    // Note1: Portmixer has no mixer support for paASIO and paWASAPI at the moment
-    // Note2: Windows Default-API is MME, but DirectSound is faster
+    // Note: Windows Default-API is MME, but DirectSound is faster
     array[0..0] of TPaHostApiTypeId = ( paDirectSound );
 {$ELSEIF Defined(DARWIN)}
     array[0..0] of TPaHostApiTypeId = ( paDefaultApi ); // paCoreAudio
 {$ELSEIF Defined(UNIX)}
-    // Note: Portmixer has no mixer support for JACK at the moment
     array[0..2] of TPaHostApiTypeId = ( paALSA, paJACK, paOSS );
 {$ELSE}
     array[0..0] of TPaHostApiTypeId = ( paDefaultApi );
@@ -122,7 +121,8 @@ begin
   Err := Pa_Initialize();
   if (Err <> paNoError) then
   begin
-    Log.LogError(Pa_GetErrorText(Err), 'TAudioCore_Portaudio.Initialize');
+    LastErrorText := Pa_GetErrorText(Err);
+    Log.LogError(LastErrorText, 'TAudioCore_Portaudio.Initialize');
     Result := false;
     Exit;
   end;

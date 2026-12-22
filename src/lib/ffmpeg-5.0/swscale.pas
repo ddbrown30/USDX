@@ -1,3 +1,8 @@
+// UltraStar Deluxe - Karaoke Game
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Contains material translated from the FFmpeg C headers,
+// Copyright (c) the FFmpeg developers (LGPL-2.1-or-later).
+
 unit swscale;
 
 {$IFDEF FPC}
@@ -18,21 +23,6 @@ uses
   ctypes,
   avutil,
   UConfig;
-
-const
-  (* Max. supported version by this header *)
-  LIBSWSCALE_MAX_VERSION_MAJOR   =  6;
-  LIBSWSCALE_MAX_VERSION_MINOR   =  7;
-  LIBSWSCALE_MAX_VERSION_RELEASE =  100;
-  LIBSWSCALE_MAX_VERSION = (LIBSWSCALE_MAX_VERSION_MAJOR * VERSION_MAJOR) +
-                           (LIBSWSCALE_MAX_VERSION_MINOR * VERSION_MINOR) +
-                           (LIBSWSCALE_MAX_VERSION_RELEASE * VERSION_RELEASE);
-
-(* Check if linked versions are supported *)
-{$IF (LIBSWSCALE_VERSION > LIBSWSCALE_MAX_VERSION)}
-  {$MESSAGE Error 'Linked version of libswscale is not yet supported!'}
-{$IFEND}
-
 
 const
   SWS_FAST_BILINEAR = 1;

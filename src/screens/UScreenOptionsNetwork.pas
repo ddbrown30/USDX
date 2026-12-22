@@ -65,7 +65,6 @@ type
     NewUser_Username: UTF8String;
     EncryptPassword: UTF8String;
 
-    InsertButton: integer;
     
     public
       constructor Create; override;
@@ -107,19 +106,6 @@ type
     iBackButton,
     iInsertUserButton
   );
-
-var
-  Receive_String: widestring;
-
-// My   *silly*   write function just counts the number of "<" characters.
-// Your *serious* write function will probably want to do something else...
-function MyWriteFunction (IncomingData: pChar; ItemSize, ItemCount:LongWord; UserData:pointer):LongWord; cdecl;
-var I:LongInt;
-begin
-  Result:= ( ItemSize * ItemCount );
-  for I:=0 to Result-1 do
-    Receive_String := Receive_String + widechar(IncomingData[I]);
-end;
 
 procedure OnDeleteUser(Value: boolean; Data: Pointer);
 begin
@@ -268,7 +254,7 @@ begin
   begin // Key Down
 
     SDL_ModState := SDL_GetModState and (KMOD_LSHIFT + KMOD_RSHIFT
-    + KMOD_LCTRL + KMOD_RCTRL + KMOD_LALT  + KMOD_RALT);
+    + LCTRL_MODIFIER + RCTRL_MODIFIER + KMOD_LALT  + KMOD_RALT);
 
     // check special keys
     case PressedKey of
@@ -349,7 +335,7 @@ begin
             end
             else
             begin
-              if (SDL_ModState and (KMOD_LCTRL or KMOD_RCTRL) <> 0) and (SelectsS[SelInteraction].SelectOptInt + 99 < 9999) then
+              if (SDL_ModState and (LCTRL_MODIFIER or RCTRL_MODIFIER) <> 0) and (SelectsS[SelInteraction].SelectOptInt + 99 < 9999) then
               begin
                 SelectsS[SelInteraction].SelectOptInt := SelectsS[SelInteraction].SelectOptInt + 99;
                 InteractInc;
@@ -403,7 +389,7 @@ begin
             end
             else
             begin
-              if (SDL_ModState and (KMOD_LCTRL or KMOD_RCTRL) <> 0) and (SelectsS[SelInteraction].SelectOptInt - 99 > 0) then
+              if (SDL_ModState and (LCTRL_MODIFIER or RCTRL_MODIFIER) <> 0) and (SelectsS[SelInteraction].SelectOptInt - 99 > 0) then
               begin
                 SelectsS[SelInteraction].SelectOptInt := SelectsS[SelInteraction].SelectOptInt - 99;
                 InteractDec;

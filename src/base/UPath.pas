@@ -52,15 +52,6 @@ type
   {$ENDIF}
 
   {**
-   * TUnicodeMemoryStream
-   *}
-  TUnicodeMemoryStream = class(TMemoryStream)
-  public
-    procedure LoadFromFile(const FileName: IPath);
-    procedure SaveToFile(const FileName: IPath);
-  end;
-
-  {**
    * Unicode capable IniFile implementation.
    * TMemIniFile and TIniFile are not able to handle INI-files with
    * an UTF-8 BOM. This implementation checks if an UTF-8 BOM exists
@@ -140,6 +131,12 @@ type
 
     function ReadLine(var Success: boolean): RawByteString; override;
     function ReadString(): RawByteString; override;
+
+    {**
+     * Returns the most common line ending (CRLF, LF or CR) of the loaded data,
+     * CRLF on a tie, or '' if there is none.
+     *}
+    function DetectLineBreak(): RawByteString;
   end;
 
   {**
@@ -306,12 +303,7 @@ type
     function IsFile(): boolean;
     function IsDirectory(): boolean;
     function IsAbsolute(): boolean;
-    function GetFileAge(): integer; overload;
-    function GetFileAge(out FileDateTime: TDateTime): boolean; overload;
-    function GetAttr(): cardinal;
-    function SetAttr(Attr: Integer): boolean;
     function IsReadOnly(): boolean;
-    function SetReadOnly(ReadOnly: boolean): boolean;
 
     {**
      * Checks if this path points to nothing, that means the path consists of
@@ -351,14 +343,8 @@ type
     function CreateFile(): TFileHandle;
     function DeleteFile(): boolean;
     function CreateDirectory(Force: boolean = false): boolean;
-    function DeleteEmptyDir(): boolean;
     function Rename(const NewName: IPath): boolean;
     function CopyFile(const Target: IPath; FailIfExists: boolean): boolean;
-    {**
-     * Internal string representation. For debugging only.
-     *}
-    function GetIntern: UTF8String;
-    property Intern: UTF8String READ GetIntern;
   end;
   TPathDynArray = array of IPath;
 
@@ -537,16 +523,11 @@ type
       function AppendPathDelim(): IPath;
       function RemovePathDelim(): IPath;
 
-      function GetFileAge(): integer; overload;
-      function GetFileAge(out FileDateTime: TDateTime): boolean; overload;
       function Exists(): boolean;
       function IsFile(): boolean;
       function IsDirectory(): boolean;
       function IsAbsolute(): boolean;
-      function GetAttr(): cardinal;
-      function SetAttr(Attr: Integer): boolean;
       function IsReadOnly(): boolean;
-      function SetReadOnly(ReadOnly: boolean): boolean;
 
       function IsUnset(): boolean;
       function IsSet(): boolean;
@@ -556,11 +537,9 @@ type
       function CreateFile(): TFileHandle;
       function DeleteFile(): boolean;
       function CreateDirectory(Force: boolean): boolean;
-      function DeleteEmptyDir(): boolean;
       function Rename(const NewName: IPath): boolean;
       function CopyFile(const Target: IPath; FailIfExists: boolean): boolean;
 
-      function GetIntern(): UTF8String;
   end;
 
 function Path(const PathName: RawByteString; DelimOption: TPathDelimOption): IPath;
@@ -1008,16 +987,6 @@ begin
   Result := FileSystem.FileOpen(Self, Mode);
 end;
 
-function TPathImpl.GetFileAge(): integer;
-begin
-  Result := FileSystem.FileAge(Self);
-end;
-
-function TPathImpl.GetFileAge(out FileDateTime: TDateTime): boolean;
-begin
-  Result := FileSystem.FileAge(Self, FileDateTime);
-end;
-
 function TPathImpl.Exists(): boolean;
 begin
   Result := FileSystem.FileExists(Self);
@@ -1050,24 +1019,9 @@ begin
   Result := FileSystem.FileIsAbsolute(Self);
 end;
 
-function TPathImpl.GetAttr(): cardinal;
-begin
-  Result := FileSystem.FileGetAttr(Self);
-end;
-
-function TPathImpl.SetAttr(Attr: Integer): boolean;
-begin
-  Result := FileSystem.FileSetAttr(Self, Attr);
-end;
-
 function TPathImpl.IsReadOnly(): boolean;
 begin
   Result := FileSystem.FileIsReadOnly(Self);
-end;
-
-function TPathImpl.SetReadOnly(ReadOnly: boolean): boolean;
-begin
-  Result := FileSystem.FileSetReadOnly(Self, ReadOnly);
 end;
 
 function TPathImpl.IsUnset(): boolean;
@@ -1096,19 +1050,9 @@ begin
   Result := FileSystem.DeleteFile(Self);
 end;
 
-function TPathImpl.DeleteEmptyDir(): boolean;
-begin
-  Result := FileSystem.RemoveDir(Self);
-end;
-
 function TPathImpl.CopyFile(const Target: IPath; FailIfExists: boolean): boolean;
 begin
   Result := FileSystem.CopyFile(Self, Target, FailIfExists);
-end;
-
-function TPathImpl.GetIntern(): UTF8String;
-begin
-  Result := fName;
 end;
 
 
@@ -1249,6 +1193,46 @@ begin
   end;
 end;
 
+function TMemTextFileStream.DetectLineBreak(): RawByteString;
+var
+  TextPtr: PAnsiChar;
+  Pos, DataSize: int64;
+  CountCRLF, CountLF, CountCR: int64;
+begin
+  TextPtr := PAnsiChar(fStream.Memory);
+  DataSize := fStream.Size;
+  CountCRLF := 0;
+  CountLF := 0;
+  CountCR := 0;
+
+  Pos := 0;
+  while (Pos < DataSize) do
+  begin
+    if (TextPtr[Pos] = #13) then
+    begin
+      if (Pos+1 < DataSize) and (TextPtr[Pos+1] = #10) then
+      begin
+        Inc(CountCRLF);
+        Inc(Pos);
+      end
+      else
+        Inc(CountCR);
+    end
+    else if (TextPtr[Pos] = #10) then
+      Inc(CountLF);
+    Inc(Pos);
+  end;
+
+  if (CountLF > CountCRLF) and (CountLF >= CountCR) then
+    Result := AnsiString(#10)
+  else if (CountCR > CountCRLF) and (CountCR > CountLF) then
+    Result := AnsiString(#13)
+  else if (CountCRLF > 0) then
+    Result := AnsiString(#13#10)
+  else
+    Result := '';
+end;
+
 function TMemTextFileStream.ReadString(): RawByteString;
 var
   TextPtr: PAnsiChar;
@@ -1334,32 +1318,6 @@ begin
 
   Result := CopyMemString(fStream.Position, CurPos);
   fStream.Position := FileSize;
-end;
-
-{ TUnicodeMemoryStream }
-
-procedure TUnicodeMemoryStream.LoadFromFile(const FileName: IPath);
-var
-  Stream: TStream;
-begin
-  Stream := TBinaryFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
-  try
-    LoadFromStream(Stream);
-  finally
-    Stream.Free;
-  end;
-end;
-
-procedure TUnicodeMemoryStream.SaveToFile(const FileName: IPath);
-var
-  Stream: TStream;
-begin
-  Stream := TBinaryFileStream.Create(FileName, fmCreate);
-  try
-    SaveToStream(Stream);
-  finally
-    Stream.Free;
-  end;
 end;
 
 { TUnicodeMemIniFile }
