@@ -4,10 +4,7 @@
   already-compiled `game` folder.
 
 .DESCRIPTION
-  1. Runs the project's own dldlls.py to fetch the runtime DLLs USDX
-     needs (SDL2/SDL2_image/FFmpeg/SQLite/PortAudio/Lua, pinned to the
-     exact commit this checkout expects, plus bass.dll separately) -
-     the same thing CI does, not a guessed DLL list.
+  1. Checks that the build has put the runtime DLLs in `game`.
   2. Stages a clean copy of `game\`, excluding exactly what this
      project's own .gitignore treats as machine-specific/generated
      rather than part of the shipped app: config.ini, songs\,
@@ -15,7 +12,7 @@
   3. Zips the staged copy.
 
   Run this from the root of your USDX checkout (same folder as
-  dldlls.py and the `game` directory), AFTER a successful build.
+  the `game` directory), AFTER a successful build.
 
 .PARAMETER OutputZip
   Name of the zip file to produce (default: UltraStarDeluxe-portable.zip).
@@ -41,45 +38,15 @@ $ErrorActionPreference = "Stop"
 $repoRoot = $PSScriptRoot
 $gameDir  = Join-Path $repoRoot "game"
 $exePath  = Join-Path $gameDir "ultrastardx.exe"
-$dldllsPy = Join-Path $repoRoot "dldlls.py"
 
 if (-not (Test-Path $exePath)) {
     Write-Error "game\ultrastardx.exe not found under $repoRoot - build USDX first, then run this script."
 }
-if (-not (Test-Path $dldllsPy)) {
-    Write-Error "dldlls.py not found under $repoRoot - run this script from the root of your USDX checkout."
+# --- 1. Check the DLLs are there ---------------------------------------
+# The build (make -C dists/windows install) puts them in game\.
+if (-not (Test-Path (Join-Path $gameDir "*.dll"))) {
+    Write-Error "No DLLs found in $gameDir - run build_msys2.bat first."
 }
-
-# --- 1. Fetch the DLLs USDX actually depends on -----------------------
-Write-Host "Fetching required DLLs (dldlls.py)..."
-Push-Location $repoRoot
-try {
-    py dldlls.py
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "dldlls.py failed (exit $LASTEXITCODE) - check the output above. Likely a network issue, GitHub API rate limit, or no matching release for this commit."
-    }
-} finally {
-    Pop-Location
-}
-
-$dllZip = Join-Path $repoRoot "usdx-dlls-x86_64.zip"
-if (-not (Test-Path $dllZip)) {
-    Write-Error "dldlls.py did not produce usdx-dlls-x86_64.zip - check its output above."
-}
-
-Write-Host "Extracting DLLs into game\ ..."
-$dllTemp = Join-Path $repoRoot "_dlltemp"
-if (Test-Path $dllTemp) { Remove-Item $dllTemp -Recurse -Force }
-Expand-Archive -Path $dllZip -DestinationPath $dllTemp -Force
-Get-ChildItem -Path $dllTemp -Filter "*.dll" -Recurse | ForEach-Object {
-    Copy-Item $_.FullName -Destination $gameDir -Force
-}
-Remove-Item $dllTemp -Recurse -Force
-
-# Clean up dldlls.py's own temp downloads so re-running this script
-# doesn't accumulate cruft in the repo root.
-Remove-Item $dllZip -Force -ErrorAction SilentlyContinue
-Remove-Item (Join-Path $repoRoot "bass24.zip") -Force -ErrorAction SilentlyContinue
 
 # --- 2. Stage a clean copy of game\ for packaging ----------------------
 # Top-level-only exclusions, matching this repo's own .gitignore
