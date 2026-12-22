@@ -73,7 +73,7 @@ type
 type
   TScreenSingController = class(TMenu)
   private
-    StartNote, EndNote:     TPos;
+    StartNote:              TPos;
     fCountIn: boolean;
     fStartTime, fFirstNote: real;
 
@@ -199,6 +199,7 @@ const
 implementation
 
 uses
+  UCommandLine,
   UDatabase,
   UDisplay,
   UDLLManager,
@@ -219,7 +220,6 @@ uses
   Math;
 
 const
-  MAX_MESSAGE = 3;
   MINIMUM_START_TIME = 3;
 
 // method for input parsing. if false is returned, getnextwindow
@@ -239,7 +239,7 @@ begin
   begin // key down
 
     SDL_ModState := SDL_GetModState and (KMOD_LSHIFT + KMOD_RSHIFT
-    + KMOD_LCTRL + KMOD_RCTRL + KMOD_LALT  + KMOD_RALT);
+    + LCTRL_MODIFIER + RCTRL_MODIFIER + KMOD_LALT  + KMOD_RALT);
 
     // check normal keys
     case PressedKey of
@@ -383,7 +383,8 @@ begin
       begin
         if (SDL_ModState = KMOD_LSHIFT) then
         begin
-          if (ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley) then
+          if ((ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley)) or
+            ((ScreenSong.Mode = smMedley) and Party.bPartyGame) then
             Exit;
 
           ScreenSing.Settings.TimeBarVisible := not ScreenSing.Settings.TimeBarVisible;
@@ -407,7 +408,8 @@ begin
       begin
         if (SDL_ModState = KMOD_LSHIFT) then
         begin
-          if (ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley) then
+          if ((ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley)) or
+            ((ScreenSong.Mode = smMedley) and Party.bPartyGame) then
             Exit;
 
           ScreenSing.Settings.ScoresVisible := not ScreenSing.Settings.ScoresVisible;
@@ -432,7 +434,8 @@ begin
       begin
         if (SDL_ModState = KMOD_LSHIFT) then
         begin
-          if (ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley) then
+          if ((ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley)) or
+            ((ScreenSong.Mode = smMedley) and Party.bPartyGame) then
             Exit;
 
           ScreenSing.Settings.OscilloscopeVisible := not ScreenSing.Settings.OscilloscopeVisible;
@@ -445,7 +448,8 @@ begin
       begin
         if (SDL_ModState = KMOD_LSHIFT) then
         begin
-          if (ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley) then
+          if ((ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley)) or
+            ((ScreenSong.Mode = smMedley) and Party.bPartyGame) then
             Exit;
 
           if (ScreenSing.Settings.NotesVisible[0]) then begin
@@ -464,7 +468,8 @@ begin
       begin
         if (SDL_ModState = KMOD_LSHIFT) then
         begin
-          if (ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley) then
+          if ((ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley)) or
+            ((ScreenSong.Mode = smMedley) and Party.bPartyGame) then
             Exit;
 
           ScreenSing.Settings.LyricsVisible := not ScreenSing.Settings.LyricsVisible;
@@ -477,7 +482,8 @@ begin
       begin
         if (SDL_ModState = KMOD_LSHIFT) then
         begin
-          if (ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley) then
+          if ((ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley)) or
+            ((ScreenSong.Mode = smMedley) and Party.bPartyGame) then
             Exit;
 
           ScreenSing.Settings.AvatarsVisible := not ScreenSing.Settings.AvatarsVisible;
@@ -498,7 +504,8 @@ begin
       begin
         if (SDL_ModState = KMOD_LSHIFT) then
         begin
-          if (ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley) then
+          if ((ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley)) or
+            ((ScreenSong.Mode = smMedley) and Party.bPartyGame) then
             Exit;
 
           ScreenSing.Settings.InputVisible := not ScreenSing.Settings.InputVisible;
@@ -511,7 +518,8 @@ begin
       begin
         if (SDL_ModState = KMOD_LSHIFT) then
         begin
-          if (ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley) then
+          if ((ScreenSong.Mode <> smNormal) and (ScreenSong.Mode <> smMedley)) or
+            ((ScreenSong.Mode = smMedley) and Party.bPartyGame) then
             Exit;
 
           if (ScreenSing.Settings.NotesVisible[0]) then begin
@@ -560,10 +568,12 @@ begin
 
       SDLK_RIGHT:
       begin
-        if ((SDL_ModState and KMOD_LCTRL) <> 0) then
+        if ((SDL_ModState and LCTRL_MODIFIER) <> 0) then
         begin
           NewPosition := AudioPlayback.Position + 5.0;
           AudioPlayback.SetPosition(NewPosition);
+          LyricsState.SetCurrentTime(NewPosition);
+          LyricsState.UpdateBeats();
           if (Assigned(fCurrentVideo)) then
             fCurrentVideo.Position := CurrentSong.VideoGAP + NewPosition;
         end;
@@ -571,10 +581,8 @@ begin
 
       SDLK_LEFT:
       begin
-        if (SDL_ModState = KMOD_LCTRL) then // seek 5 seconds backward and reset scores to avoid cheating
+        if (SDL_ModState = LCTRL_MODIFIER) then // seek 5 seconds backward and reset scores to avoid cheating
         begin
-          if (AudioPlayback.Position < 20.0) then
-          exit;
         for i1 := 0 to High(Player) do
         with Player[i1] do
         begin
@@ -594,19 +602,27 @@ begin
         end;
         Scores.Init;
 
-        NewPosition := AudioPlayback.Position - 5.0;
+        // do not seek to before the point where the song (or medley part) started
+        if ScreenSong.Mode = smMedley then
+          NewPosition := Max(AudioPlayback.Position - 5.0, MedleyStart)
+        else
+          NewPosition := Max(AudioPlayback.Position - 5.0, fStartTime);
         AudioPlayback.SetPosition(NewPosition);
+        // the countdown hides itself after the first note
+        fCountIn := fStartTime < CurrentSong.Start;
         LyricsState.SetCurrentTime(NewPosition);
-        ClearLyricEngines;
         LyricsState.UpdateBeats();
+        ClearLyricEngines;
+        ResetLinesAndLyrics;
+        Sing(Self); // go to the line at the new position, also while paused
         if (Assigned(fCurrentVideo)) then
-          fCurrentVideo.Position := CurrentSong.VideoGAP + NewPosition;
+          fCurrentVideo.Position := CurrentSong.VideoGAP + Max(NewPosition, CurrentSong.Start);
         end;
       end;
 
       SDLK_TAB:
       begin
-        if (SDL_ModState = KMOD_LCTRL) then // change visualization preset
+        if (SDL_ModState = {$IFDEF DARWIN}KMOD_LSHIFT{$ELSE}LCTRL_MODIFIER{$ENDIF}) then // change visualization preset
         begin
           if fShowVisualization then
             fCurrentVideo.Position := now; // move to a random position
@@ -868,6 +884,15 @@ begin
       ScoreLast      := 0;
 
       LastSentencePerfect := false;
+
+      Track          := 0;
+      if CurrentSong.isDuet then
+      begin
+        if ScreenSong.DuetChange then
+          Track := (PlayerIndex + 1) mod 2
+        else
+          Track := PlayerIndex mod 2;
+      end;
     end;
 
   // prepare music
@@ -939,6 +964,16 @@ begin
   begin
     // error loading song -> go back to previous screen and show some error message
     Display.AbortScreenChange;
+
+    // single song mode -> there is no screen to go back to, quit
+    if Params.Song.IsSet then
+    begin
+      ExitCode := 1;
+      Display.Fade := 0;
+      Display.NextScreenWithCheck := nil;
+      Display.CheckOK := true;
+      Exit;
+    end;
 
     // select new song in party mode
     if ScreenSong.Mode = smPartyClassic then
@@ -1312,7 +1347,7 @@ begin
   for i1 := 0 to High(CurrentSong.Tracks) do
   begin
     CurrentSong.Tracks[i1].CurrentLine := 0;
-    OnSentenceChange(i1, 0);
+    NewSentence(i1, Self); // also removes the sung notes
   end;
 end;
 
@@ -1692,6 +1727,10 @@ begin
             PlaylistMedley.Stats[len].Player[I].ScoreGolden / len);
         end;
 
+        if Party.bPartyGame then
+          for I := 0 to num - 1 do
+            Player[I] := PlaylistMedley.Stats[len].Player[I];
+
         Party.CallAfterSing;
         FadeOut:=true;
       end;
@@ -1708,7 +1747,17 @@ begin
     PlaylistMedley.Stats[0].SongTitle := CurrentSong.Title;
 
     if not FadeOut then
-      Party.CallAfterSing;
+    begin
+      // single song mode -> quit instead of showing the score screen
+      if Params.Song.IsSet then
+      begin
+        Display.Fade := 0;
+        Display.NextScreenWithCheck := nil;
+        Display.CheckOK := true;
+      end
+      else
+        Party.CallAfterSing;
+    end;
 
     FadeOut := true;
   end;
@@ -1885,14 +1934,20 @@ procedure TScreenSingController.SaveLocalScores;
 var
   I: integer;
   Sung: boolean;
+  Score: integer;
 begin
   Sung := false;
-  for I := 0 to PlayersPlay - 1 do
+
+  if ScreenSing.SungToEnd and (not CurrentSong.isDuet or (Ini.DuetScores = 1)) then
   begin
-    if Player[I].ScoreTotalInt > 0 then
+    for I := 0 to PlayersPlay - 1 do
     begin
-      DataBase.AddScore(CurrentSong, Player[I].Level, Player[I].Name, Player[I].ScoreTotalInt);
-      Sung := true;
+      Score := Round(Player[I].ScoreTotalInt);
+      if Score > 0 then
+      begin
+        DataBase.AddScore(CurrentSong, Player[I].Level, Length(CurrentSong.Tracks), 1 shl Player[I].Track, Player[I].Name, Score);
+        Sung := true;
+      end;
     end;
   end;
 
@@ -1908,6 +1963,9 @@ var
   TotalScore: integer;
   PlayerIndex, IndexWeb, IndexUser: integer;
 begin
+  if CurrentSong.isDuet then
+    Exit;
+
   for PlayerIndex := 1 to PlayersPlay do
   begin
     for IndexWeb := 0 to High(DataBase.NetworkUser) do
@@ -1974,6 +2032,9 @@ var
   TotalScore: integer;
   PlayerIndex, IndexWeb, IndexUser: integer;
 begin
+  if CurrentSong.isDuet then
+    Exit;
+
   for PlayerIndex := 1 to PlayersPlay do
   begin
     for IndexWeb := 0 to High(DataBase.NetworkUser) do

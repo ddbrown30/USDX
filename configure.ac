@@ -75,20 +75,24 @@ AC_DEFUN([AC_SUBST_DEFINE],
 
 AC_CANONICAL_HOST
 
+case "$host_os" in
+  *mingw* | *cygwin* | *msys*)
+    is_windows=yes
+    ;;
+  *)
+    is_windows=no
+    ;;
+esac
+
 # print library options header
 AC_ARG_WITH([cfg-dummy1], [
 External Libraries:])
 
-# add portmixer option
+# add portaudio option
 AC_ARG_WITH([portaudio],
     [AS_HELP_STRING([--with-portaudio],
-      [enable audio capture with PortAudio @<:@default=check@:>@])],
-    [with_portmixer=$withval], [with_portaudio="check"])
-
-AC_ARG_WITH([portmixer],
-    [AS_HELP_STRING([--with-portmixer],
-      [enable portmixer audio-mixer support @<:@default=check@:>@])],
-    [with_portmixer=$withval], [with_portmixer="check"])
+      [enable PortAudio as an additional, selectable audio input @<:@default=check@:>@])],
+    [with_portaudio=$withval], [with_portaudio="check"])
 
 # add projectM option
 AC_ARG_WITH([libprojectM], 
@@ -145,6 +149,11 @@ AC_ARG_ENABLE(debug,
     [Enable debug build @<:@default=no@:>@])],
   [test $enableval = "yes" && ENABLE_DEBUG="yes"], [])
 AC_SUBST(ENABLE_DEBUG)
+
+AC_ARG_ENABLE(flatpak,
+  [AS_HELP_STRING([--enable-flatpak], [Enable functionality needed to build a flatpak (Linux only)])],
+  [test $enableval = "yes" && ENABLE_FLATPAK="yes"], []
+)
 
 # -----------------------------------------
 # check for compilers
@@ -204,19 +213,38 @@ if test x$FPC_PLATFORM = xdarwin; then
     AC_SUBST([MACOS_PACKAGING_LIBDIR])
 fi
 
+if [[ "x$ENABLE_FLATPAK" == "xyes" ]]; then
+  if [[ "x$FPC_PLATFORM" != "xlinux" ]]; then
+    AC_MSG_ERROR([--enable-flatpak option is only available on Linux])
+  fi
+  AC_SUBST(FLATPAK, 1)
+else
+  AC_SUBST(FLATPAK, 0)
+fi
+
 # -----------------------------------------
 # check for libraries
 # -----------------------------------------
+if [[ x$is_windows == xyes ]]; then
+    PKG_CONFIG_PATH=dists/windows/prefix/$(uname -m)/lib/pkgconfig:$PKG_CONFIG_PATH
+    CMAKE_PREFIX=dists/windows/prefix/$(uname -m)
+fi
 
-use_generated_config=yes
-if test x$FPC_PLATFORM = xwin32 -o x$FPC_PLATFORM = xwin64; then
-    use_generated_config=no
-    AC_MSG_NOTICE([Using src/config-win.inc for Windows library configuration; skipping pkg-config checks for bundled runtime DLLs.])
-    opencv_USE_CWRAPPER=yes
-    AC_SUBST(USE_OPENCV_CWRAPPER, $opencv_USE_CWRAPPER)
-else
 # find sdl2
 PKG_HAVE([sdl2], [sdl2], yes)
+PKG_VERSION([sdl2], [sdl2])
+
+# Support sdl2-compat on Mac
+if [[ x$FPC_PLATFORM == xdarwin ]]; then
+    SDL2_PC_PATH=$(pkg-config --path sdl2)
+    if [[ -L "$SDL2_PC_PATH" -a $(basename $(readlink -f "$SDL2_PC_PATH")) == sdl2-compat.pc ]]; then
+        SDL3_LIBDIR=$(pkg-config --variable=libdir sdl3)
+        if [[ $? != 0 ]]; then
+            AC_MSG_ERROR([Detected sdl2-compat, but failed to locate SDL3])
+        fi
+        AC_SUBST(EXTRA_DYLIBS, $SDL3_LIBDIR/libSDL3.dylib)
+    fi
+fi
 
 # find SDL2_image
 PKG_HAVE([sdl2_image], [SDL2_image], yes)
@@ -416,6 +444,20 @@ if [[ x$with_OpenCV != xno ]] ; then
         AC_MSG_NOTICE([C++ compiler is not available; webcam support disabled])
     fi
 fi
+
+# Make sure C++ binaries are built per FPC compiler configuration
+if [[ x$FPC_PLATFORM = xdarwin -a -n $PPC_CPU ]]; then
+    if [[ x$PPC_CPU = xaarch64 ]]; then
+        CXXFLAGS="$CXXFLAGS -arch arm64"
+    elif [[ x$PPC_CPU = xx86_64 ]]; then
+        CXXFLAGS="$CXXFLAGS -arch x86_64"
+    fi
+    if [[ -n $MACOS_DEPLOYMENT_TARGET ]]; then
+        CXXFLAGS="$CXXFLAGS -mmacos-version-min=$MACOS_DEPLOYMENT_TARGET"
+    fi
+    AC_SUBST(CXXFLAGS)
+fi
+
 AC_SUBST_DEFINE(USE_OPENCV_CWRAPPER, $opencv_USE_CWRAPPER)
 AC_SUBST(USE_OPENCV_CWRAPPER, $opencv_USE_CWRAPPER)
 AC_SUBST_DEFINE(OPENCV_CORE_STANDALONE, $opencv_core_standalone)
@@ -436,13 +478,20 @@ PKG_HAVE([portaudio], [portaudio-2.0], no)
 PKG_VERSION([portaudio], [portaudio-2.0])
 AC_SUBST_DEFINE(HAVE_PORTAUDIO, $portaudio_HAVE)
 
-# find portmixer
-PKG_HAVE([portmixer], [portmixer], no)
-AC_SUBST_DEFINE(HAVE_PORTMIXER, $portmixer_HAVE)
 
-AC_ARG_ENABLE(portmidi, [AS_HELP_STRING([--disable-portmidi], [Disable PortTime Midi loop])])
-AC_ARG_WITH(porttime, [AS_HELP_STRING([--with-porttime], [Use PortTime instead of SDL Midi loop])])
-
+AC_ARG_ENABLE(portmidi, [AS_HELP_STRING([--disable-portmidi], [Disable PortTime Midi loop (Mac/Linux only)])])
+AC_ARG_WITH(porttime, [AS_HELP_STRING([--with-porttime], [Use PortTime instead of SDL Midi loop (Mac/Linux only)])])
+if [[ x$is_windows == xyes ]]; then
+    if [[ -n "$enable_portmidi" ]]; then
+        AC_MSG_ERROR([PortMidi option not available on Windows])
+    fi
+    enable_portmidi=no
+    with_portmidi=no
+    if [[ -n "$with_porttime" ]]; then
+        AC_MSG_ERROR([PortTime option not available on Windows])
+    fi
+    with_porttime=no
+fi
 
 # Default to MIDI emulation on Linux and macOS unless --disable-midiemu is given
 case "$host_os" in
@@ -483,7 +532,6 @@ fi
 AC_SUBST_DEFINE(HAVE_PORTMIDI, $portmidi_HAVE)
 AC_SUBST_DEFINE(HAVE_PORTTIME, $porttime_HAVE)
 AC_SUBST(porttime_LIB_NAME)
-fi
 
 ## MIDI emulation backend
 if [[ x$enable_midiemu = xyes ]] ; then
@@ -500,7 +548,7 @@ AC_SUBST(PFLAGS_EXTRA)
 
 # determine linker-flags
 if test x$FPC_PLATFORM = xdarwin; then
-    LDFLAGS="-macos_version_min 10.8 -undefined dynamic_lookup -headerpad_max_install_names"
+    LDFLAGS="-headerpad_max_install_names"
 fi
 #LIBS=
 AC_SUBST(LDFLAGS)
@@ -512,12 +560,13 @@ AC_SUBST(LIBS)
 
 AC_CONFIG_FILES([Makefile])
 AC_CONFIG_FILES([src/Makefile])
-if [[ "$use_generated_config" = yes ]]; then
-    AC_CONFIG_FILES([src/config-$FPC_PLATFORM.inc:src/config.inc.in])
+if [[ x$is_windows == xyes ]]; then
+    CONFIG_INC_NAME=config-win.inc
+else
+    CONFIG_INC_NAME=config-$FPC_PLATFORM.inc
 fi
-if [[ x$libprojectM_USE_CWRAPPER = xyes ]]; then
-    AC_CONFIG_FILES([src/lib/projectM/cwrapper/Makefile])
-fi
+AC_CONFIG_FILES([src/$CONFIG_INC_NAME:src/config.inc.in])
+
 if [[ x$opencv_USE_CWRAPPER = xyes ]]; then
     AC_CONFIG_FILES([src/lib/openCV3/Makefile])
 fi

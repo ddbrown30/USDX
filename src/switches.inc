@@ -1,3 +1,6 @@
+// UltraStar Deluxe - Karaoke Game
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 // prevent pasdoc from parsing this file
 {$IFNDEF PASDOC}
 
@@ -53,7 +56,6 @@
     {$DEFINE CONSOLE}
   {$ENDIF}
 
-  {$DEFINE HaveBASS}
 {$ELSEIF Defined(DARWIN)}
   // include defines but no constants
   {$I config-darwin.inc}
@@ -61,7 +63,6 @@
   // enable debug-mode. For development only!
   {.$DEFINE DEBUG}
   {$DEFINE CONSOLE}
-  {.$DEFINE HaveBASS}
   {$DEFINE UTF8_FILENAMES}
 {$ELSEIF Defined(UNIX)}
   // include defines but no constants
@@ -79,19 +80,13 @@
 {$IFEND}
 
 // audio config
-{$IF Defined(HaveBASS)}
-  {$DEFINE UseBASSPlayback}
-  {$DEFINE UseBASSInput}
-{$ELSEIF Defined(HavePortaudio)}
-  {$DEFINE UseSDLPlayback}
+// SDL is always used for playback and is always available as audio input.
+// PortAudio is an additional input the user can select (Options > Record).
+{$DEFINE UseSDLPlayback}
+{$DEFINE UseSDLInput}
+{$IF Defined(HavePortaudio)}
   {.$DEFINE UsePortaudioPlayback}
   {$DEFINE UsePortaudioInput}
-  {$IFDEF HavePortmixer}
-    {$DEFINE UsePortmixer}
-  {$ENDIF}
-{$ELSE}
-  {$DEFINE UseSDLPlayback}
-  {$DEFINE UseSDLInput}
 {$IFEND}
 
 // ffmpeg config
@@ -109,10 +104,6 @@
 
 {$IF Defined(UseFFmpegVideo) or Defined(UseFFmpegDecoder)}
   {$DEFINE UseFFmpeg}
-{$IFEND}
-
-{$IF Defined(UseBASSInput) or Defined(UseBASSPlayback)}
-  {$DEFINE UseBASS}
 {$IFEND}
 
 {$IF Defined(UsePortaudioInput) or Defined(UsePortaudioPlayback)}

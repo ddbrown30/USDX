@@ -51,9 +51,6 @@ uses
   {$IFDEF DARWIN}
     cthreads,
   {$ENDIF}
-  {$IFDEF USE_PSEUDO_THREAD}
-    PseudoThread,
-  {$ENDIF}
   UCatCovers,
   UFilesystem,
   ULog,
@@ -85,6 +82,8 @@ type
 
   TScore = record
     Name:       UTF8String;
+    TrackCount: integer;
+    TrackMask:  integer;
     Score:      integer;
     Date:       UTF8String;
   end;
@@ -121,7 +120,6 @@ type
 
     function ParseLyricStringParam(const Line: RawByteString; var LinePos: integer): RawByteString;
     function ParseLyricIntParam(const Line: RawByteString; var LinePos: integer): integer;
-    function ParseLyricFloatParam(const Line: RawByteString; var LinePos: integer): extended;
     function ParseLyricCharParam(const Line: RawByteString; var LinePos: integer): AnsiChar;
     function ParseLyricText(const Line: RawByteString; var LinePos: integer): RawByteString;
 
@@ -550,22 +548,6 @@ begin
   end;
 end;
 
-function TSong.ParseLyricFloatParam(const Line: RawByteString; var LinePos: integer): extended;
-var
-  Str: RawByteString;
-  OldLinePos: integer;
-begin
-  OldLinePos := LinePos;
-  Str := ParseLyricStringParam(Line, LinePos);
-
-  if not TryStrToFloat(Str, Result) then
-  begin // on convert error
-    Result := 0;
-    LinePos := OldLinePos;
-    raise EUSDXParseException.Create('Float expected');
-  end;
-end;
-
 function TSong.ParseLyricCharParam(const Line: RawByteString; var LinePos: integer): AnsiChar;
 var
   Str: RawByteString;
@@ -641,6 +623,7 @@ var
   ParamLyric:   UTF8String;
 
   NotesFound:   boolean;
+  ScoredLine: boolean;
 
   procedure RemoveEmptyLinesFromTrack(const TrackIdx: integer);
   var
@@ -664,8 +647,6 @@ var
     if (Tracks[TrackIdx].High >= 0) and (Tracks[TrackIdx].CurrentLine > Tracks[TrackIdx].High) then
       Tracks[TrackIdx].CurrentLine := Tracks[TrackIdx].High;
   end;
-label
-  NextTrack;
 begin
   Result := false;
   LastError := '';
@@ -715,6 +696,7 @@ begin
         Tracks[TrackIndex].CurrentLine := 0;
         Tracks[TrackIndex].NotesGAP   := self.NotesGAP;
         Tracks[TrackIndex].ScoreValue := 0;
+        Tracks[TrackIndex].HighestScoredBeat := 0;
 
         //Add first line and set some standard values to fields
         //see procedure NewSentence for further explantation
@@ -804,7 +786,7 @@ begin
             Param0 := 'F';
           end;
 
-          if (OutOfBoundsToFreestyle and (((Self.Start > 0) and (GetTimeFromBeat(Param1, Self) < Self.Start)) or ((AudioLength > 0) and (GetTimeFromBeat(Param1 + Param3, Self) >= AudioLength)))) then
+          if (OutOfBoundsToFreestyle and (((Self.Start > 0) and (GetTimeFromBeat(Param1, Self) < Self.Start)) or ((AudioLength > 0) and (GetTimeFromBeat(Param1 + Param2, Self) >= AudioLength)))) then
           begin
             // convert to freestyle note
             Param0 := 'F';
@@ -879,20 +861,21 @@ begin
   begin
     if High(Tracks[Trackindex].Lines) < 0 then
       continue;  // no lines in this track
-
-    Tracks[Trackindex].Lines[0].LastLine := True; // fallback to make sure at least one line is marked last line
-
-    // search backwards until we find the last line with a non-freestyle note
-    for LinePos := System.High(Tracks[Trackindex].Lines) downto 0 do
-      for NoteIndex := System.High(Tracks[Trackindex].Lines[LinePos].Notes) downto 0 do
-        if Tracks[Trackindex].Lines[LinePos].Notes[NoteIndex].NoteType <> ntFreestyle then
+    Tracks[TrackIndex].Lines[High(Tracks[TrackIndex].Lines)].LastLine := true;
+    ScoredLine := false;
+    for LinePos := High(Tracks[TrackIndex].Lines) downto Low(Tracks[TrackIndex].Lines) do
+    begin
+      for NoteIndex := High(Tracks[TrackIndex].Lines[LinePos].Notes) downto Low(Tracks[TrackIndex].Lines[LinePos].Notes) do
+      begin
+        if (Tracks[TrackIndex].Lines[LinePos].Notes[NoteIndex].NoteType <> ntFreestyle) then
         begin
-          Tracks[Trackindex].Lines[0].LastLine := False; // reset the fallback as we found the last line with a non-freestyle note
-          Tracks[Trackindex].Lines[LinePos].LastLine := True;
-          goto NextTrack;
+          Tracks[TrackIndex].HighestScoredBeat := Max(Tracks[TrackIndex].HighestScoredBeat, Tracks[TrackIndex].Lines[LinePos].Notes[NoteIndex].StartBeat + Tracks[TrackIndex].Lines[LinePos].Notes[NoteIndex].Duration);
+          ScoredLine := true;
         end;
-
-    NextTrack: ;
+      end;
+      if (ScoredLine) then
+        break;
+    end;
   end;
 
   Result := true;
@@ -1117,7 +1100,7 @@ begin
     begin
       RemoveTagsFromTagMap('VERSION');
       try
-	    self.FormatVersion.Free(); // free default version before assigning version from file
+	    FreeAndNil(self.FormatVersion); // free default version before assigning version from file
         self.FormatVersion := TVersion.Create(Value);
       except
         on E: Exception do
@@ -1634,7 +1617,7 @@ begin
 
     //if a note w/ a lower pitch then the current basenote is found
     //we replace the basenote w/ the current notes pitch
-    if Notes[HighNote].Tone < BaseNote then
+    if (Notes[HighNote].Tone < BaseNote) and (Notes[HighNote].NoteType <> ntFreestyle) then
       BaseNote := Notes[HighNote].Tone;
 
     Notes[HighNote].Color := 1; // default color to 1 for editor

@@ -96,8 +96,8 @@ type
     fTotalSongsToLoad:   integer;
     fSongsLoaded:        integer;
     function CollectSongFiles: TPathDynArray;
+    procedure LoadSongFiles;
     procedure int_LoadSongList;
-    procedure DoDirChanged(Sender: TObject);
     procedure LoadSongFromFile(const FilePath: IPath);
     procedure UpdateDiscoveryProgress(SongsFound: integer; Force: boolean = false);
     procedure UpdateSongLoadingProgress(Force: boolean = false);
@@ -110,15 +110,13 @@ type
     constructor Create();
     destructor  Destroy(); override;
 
-    procedure LoadSongList;     // load all songs
+    procedure ReloadSongList;   // reload all songs (main thread only)
   procedure FindFilesByExtension(const Dir: IPath; const Ext: IPath; Recursive: Boolean; var Files: TPathDynArray);
     procedure Sort(Order: TSortingType);
-    property  Processing: boolean read fProcessing;
   end;
 
   TCatSongs = class
     Song:       array of TSong; // array of categories with songs
-    SongSort:   array of TSong;
 
     Selected:   integer; // selected song index
     Order:      integer; // order type (0=title)
@@ -130,12 +128,10 @@ type
     procedure SortSongs();
     procedure Refresh;                                      // refreshes arrays by recreating them from Songs array
     procedure ShowCategory(Index: integer);                 // expands all songs in category
-    procedure HideCategory(Index: integer);                 // hides all songs in category
-    procedure ClickCategoryButton(Index: integer);          // uses ShowCategory and HideCategory when needed
+    procedure ClickCategoryButton(Index: integer);          // uses ShowCategory or ShowCategoryList
     procedure ShowCategoryList;                             // Hides all Songs And Show the List of all Categorys
     procedure ResetVisibleIndexCache;
     function FindNextVisible(SearchFrom: integer): integer; // Find Next visible Song
-    function FindPreviousVisible(SearchFrom: integer): integer; // Find Previous visible Song
     function VisibleSongs: integer;                         // returns number of visible songs (for tabs)
     function VisibleIndex(Index: integer): integer;         // returns visible song index (skips invisible)
 
@@ -145,20 +141,6 @@ type
 var
   Songs:    TSongs;    // all songs
   CatSongs: TCatSongs; // categorized songs
-
-const
-  IN_ACCESS        = $00000001; //* File was accessed */
-  IN_MODIFY        = $00000002; //* File was modified */
-  IN_ATTRIB        = $00000004; //* Metadata changed */
-  IN_CLOSE_WRITE   = $00000008; //* Writtable file was closed */
-  IN_CLOSE_NOWRITE = $00000010; //* Unwrittable file closed */
-  IN_OPEN          = $00000020; //* File was opened */
-  IN_MOVED_FROM    = $00000040; //* File was moved from X */
-  IN_MOVED_TO      = $00000080; //* File was moved to Y */
-  IN_CREATE        = $00000100; //* Subfile was created */
-  IN_DELETE        = $00000200; //* Subfile was deleted */
-  IN_DELETE_SELF   = $00000400; //* Self was deleted */
-
 
 implementation
 
@@ -255,11 +237,6 @@ begin
   inherited;
 end;
 
-procedure TSongs.DoDirChanged(Sender: TObject);
-begin
-  LoadSongList();
-end;
-
 procedure TSongs.Execute();
 begin
 {$IFDEF USE_PSEUDO_THREAD}
@@ -281,45 +258,49 @@ begin
 {$ENDIF}
 end;
 
-procedure TSongs.int_LoadSongList;
+procedure TSongs.LoadSongFiles;
 var
   I: integer;
   SongFiles: TPathDynArray;
 begin
-  SetLength(SongFiles, 0);
+  fDiscoveringDirectories := false;
+  fDiscoveryDirCount := 0;
+  fDiscoveryDirsScanned := 0;
+  fSongsLoaded := 0;
+  fTotalSongsToLoad := 0;
+  if Assigned(ScreenLoading) then
+  begin
+    ScreenLoading.SetDiscoveryProgress(0, 0, 0);
+    ScreenLoading.SetSongLoadingProgress(0, 0);
+    ScreenLoading.RefreshProgress(true);
+  end;
+
+  SongFiles := CollectSongFiles;
+
+  fTotalSongsToLoad := Length(SongFiles);
+  UpdateDiscoveryProgress(fTotalSongsToLoad, true);
+  UpdateSongLoadingProgress(true);
+
+  for I := 0 to High(SongFiles) do
+  begin
+    LoadSongFromFile(SongFiles[I]);
+    Inc(fSongsLoaded);
+    UpdateSongLoadingProgress;
+    PumpLoadingEvents;
+  end;
+
+  if fTotalSongsToLoad > 0 then
+    UpdateSongLoadingProgress(true);
+end;
+
+procedure TSongs.int_LoadSongList;
+begin
   try
     fProcessing := true;
 
     Log.LogStatus('Searching For Songs', 'SongList');
 
-    fDiscoveringDirectories := false;
-    fDiscoveryDirCount := 0;
-    fDiscoveryDirsScanned := 0;
-    fSongsLoaded := 0;
-    fTotalSongsToLoad := 0;
-    if Assigned(ScreenLoading) then
-    begin
-      ScreenLoading.SetDiscoveryProgress(0, 0, 0);
-      ScreenLoading.SetSongLoadingProgress(0, 0);
-      ScreenLoading.RefreshProgress(true);
-    end;
-
-    SongFiles := CollectSongFiles;
-
-    fTotalSongsToLoad := Length(SongFiles);
-    UpdateDiscoveryProgress(fTotalSongsToLoad, true);
-    UpdateSongLoadingProgress(true);
-
-    for I := 0 to High(SongFiles) do
-    begin
-      LoadSongFromFile(SongFiles[I]);
-      Inc(fSongsLoaded);
-      UpdateSongLoadingProgress;
-      PumpLoadingEvents;
-    end;
-
-    if fTotalSongsToLoad > 0 then
-      UpdateSongLoadingProgress(true);
+    LoadSongFiles;
 
     if assigned(CatSongs) then
       CatSongs.Refresh;
@@ -334,7 +315,6 @@ begin
     end;
 
   finally
-    SetLength(SongFiles, 0);
     Log.LogStatus('Search Complete', 'SongList');
 
     fParseSongDirectory := false;
@@ -343,10 +323,37 @@ begin
 end;
 
 
-procedure TSongs.LoadSongList;
+// CatSongs and ScreenSong have to be rebuilt afterwards, see
+// UGraphic.ReloadSongsIfRequested.
+procedure TSongs.ReloadSongList;
+var
+  I: integer;
 begin
-  fParseSongDirectory := true;
-  Resume();
+  Log.LogStatus('Reloading songs', 'TSongs.ReloadSongList');
+
+  // category buttons are only referenced by CatSongs (not by SongList)
+  if Assigned(CatSongs) then
+  begin
+    for I := 0 to High(CatSongs.Song) do
+      if Assigned(CatSongs.Song[I]) and CatSongs.Song[I].Main then
+        CatSongs.Song[I].Free;
+    SetLength(CatSongs.Song, 0);
+    CatSongs.ResetVisibleIndexCache;
+  end;
+
+  for I := 0 to SongList.Count - 1 do
+    TSong(SongList[I]).Free;
+  SongList.Clear;
+  CurrentSong := nil;
+
+  fProcessing := true;
+  try
+    LoadSongFiles;
+  finally
+    fProcessing := false;
+  end;
+
+  Log.LogStatus(Format('%d songs loaded', [SongList.Count]), 'TSongs.ReloadSongList');
 end;
 
 procedure TSongs.FindFilesByExtension(const Dir: IPath; const Ext: IPath; Recursive: Boolean; var Files: TPathDynArray);
@@ -394,6 +401,14 @@ var
 begin
   SetLength(Result, 0);
   SetLength(AllDirs, 0);
+
+  // -song: load only the given file instead of scanning the song folders
+  if Params.Song.IsSet then
+  begin
+    SetLength(Result, 1);
+    Result[0] := Params.Song;
+    Exit;
+  end;
 
   if SongPaths = nil then
     Exit;
@@ -919,18 +934,6 @@ begin
   ResetVisibleIndexCache;
 end;
 
-procedure TCatSongs.HideCategory(Index: integer); // hides all songs in category
-var
-  S: integer; // song
-begin
-  for S := 0 to high(CatSongs.Song) do
-  begin
-    if not CatSongs.Song[S].Main then
-      CatSongs.Song[S].Visible := false // hides all at now
-  end;
-  ResetVisibleIndexCache;
-end;
-
 procedure TCatSongs.ClickCategoryButton(Index: integer);
 var
   Num: integer;
@@ -982,27 +985,6 @@ begin
 
     if (I > High(CatSongs.Song)) then
       I := Low(CatSongs.Song);
-
-    if (I = SearchFrom) then // Make One Round and no song found->quit
-      Break;
-
-    if (CatSongs.Song[I].Visible) then
-      Result := I;
-  end;
-end;
-
-function TCatSongs.FindPreviousVisible(SearchFrom:integer): integer;// Find previous Visible Song
-var
-  I: integer;
-begin
-  Result := -1;
-  I := SearchFrom;
-  while (Result = -1) do
-  begin
-    Dec (I);
-
-    if (I < Low(CatSongs.Song)) then
-      I := High(CatSongs.Song);
 
     if (I = SearchFrom) then // Make One Round and no song found->quit
       Break;

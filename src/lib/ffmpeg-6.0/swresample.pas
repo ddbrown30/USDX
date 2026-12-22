@@ -1,3 +1,8 @@
+// UltraStar Deluxe - Karaoke Game
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Contains material translated from the FFmpeg C headers,
+// Copyright (c) the FFmpeg developers (LGPL-2.1-or-later).
+
 unit swresample;
 
 {$IFDEF FPC}
@@ -18,33 +23,6 @@ uses
   ctypes,
   avutil,
   UConfig;
-
-const
-  (* Supported version by this header *)
-  LIBSWRESAMPLE_MAX_VERSION_MAJOR   = 4;
-  LIBSWRESAMPLE_MAX_VERSION_MINOR   = 12;
-  LIBSWRESAMPLE_MAX_VERSION_RELEASE = 100;
-  LIBSWRESAMPLE_MAX_VERSION = (LIBSWRESAMPLE_MAX_VERSION_MAJOR * VERSION_MAJOR) +
-                           (LIBSWRESAMPLE_MAX_VERSION_MINOR * VERSION_MINOR) +
-                           (LIBSWRESAMPLE_MAX_VERSION_RELEASE * VERSION_RELEASE);
-
-  (* Min. supported version by this header *)
-  LIBSWRESAMPLE_MIN_VERSION_MAJOR   = 0;
-  LIBSWRESAMPLE_MIN_VERSION_MINOR   = 15;
-  LIBSWRESAMPLE_MIN_VERSION_RELEASE = 100;
-  LIBSWRESAMPLE_MIN_VERSION = (LIBSWRESAMPLE_MIN_VERSION_MAJOR * VERSION_MAJOR) +
-                            (LIBSWRESAMPLE_MIN_VERSION_MINOR * VERSION_MINOR) +
-                            (LIBSWRESAMPLE_MIN_VERSION_RELEASE * VERSION_RELEASE);
-
-(* Check if linked versions are supported *)
-{$IF (LIBSWRESAMPLE_VERSION < LIBSWRESAMPLE_MIN_VERSION)}
-  {$MESSAGE Error 'Linked version of libswresample is too old!'}
-{$IFEND}
-
-(* Check if linked version is supported *)
-{$IF (LIBSWRESAMPLE_VERSION > LIBSWRESAMPLE_MAX_VERSION)}
-  {$MESSAGE Error 'Linked version of libswresample is not yet supported!'}
-{$IFEND}
 
 type
   PSwrContext = ^TSwrContext;

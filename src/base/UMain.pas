@@ -82,6 +82,7 @@ uses
   UJoystick,
   ULanguage,
   ULog,
+  UMenu,
   UPathUtils,
   UPlaylist,
   UMusic,
@@ -89,14 +90,15 @@ uses
   UBeatTimer,
   UPlatform,
   URenderer,
+  UScreenSingController,
   USkins,
+  USongs,
   UThemes,
   UParty,
   UPartyTournament,
   ULuaCore,
   ULuaRenderer,
   ULuaLog,
-  ULuaTexture,
   ULuaText,
   ULuaParty,
   ULuaScreenSing,
@@ -104,6 +106,36 @@ uses
   UTime,
   UWebcam;
   //UVideoAcinerella;
+
+// starts singing the song given with the -song parameter
+procedure StartSingleSong;
+var
+  I: integer;
+begin
+  if (Songs.SongList.Count = 0) then
+  begin
+    Log.LogError('Could not load song: ' + Params.Song.ToNative, 'StartSingleSong');
+    ExitCode := 1;
+    Display.Fade := 0;
+    Display.NextScreenWithCheck := nil;
+    Display.CheckOK := true;
+    Exit;
+  end;
+
+  // with tabs enabled the first entry is the category button
+  for I := 0 to High(CatSongs.Song) do
+  begin
+    if not CatSongs.Song[I].Main then
+    begin
+      CatSongs.Selected := I;
+      Break;
+    end;
+  end;
+
+  ScreenName.LoadPlayersFromIni;
+  ScreenSing := TScreenSingController.Create;
+  Display.CurrentScreen^.FadeTo(@ScreenSing);
+end;
 
 procedure Main;
 var
@@ -113,6 +145,10 @@ begin
   try
   {$ENDIF}
     SetMultiByteConversionCodePage(CP_UTF8);
+    {$IFDEF FPC}
+    SetMultiByteFileSystemCodePage(CP_UTF8);
+    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+    {$ENDIF}
     WindowTitle := USDXVersionStr;
 
     Platform.Init;
@@ -243,7 +279,10 @@ begin
     {**
       * Start background music
       *}
-    SoundLib.StartBgMusic;
+    if Params.Song.IsSet then
+      StartSingleSong
+    else
+      SoundLib.StartBgMusic;
 
     //------------------------------
     // Start Mainloop
@@ -323,6 +362,12 @@ begin
 
       // keyboard/mouse/joystick events
       CheckEvents;
+
+      // reopen the audio output if the system took it away
+      AudioPlayback.CheckOutputDevice;
+
+      // reload the songs if requested (F5)
+      ReloadSongsIfRequested;
 
       // display
       Done := not Display.Draw;
@@ -510,7 +555,7 @@ begin
 
           if Event.key.keysym.sym = SDLK_RETURN then
           begin
-            if (SDL_GetModState and (KMOD_LSHIFT + KMOD_RSHIFT + KMOD_LCTRL + KMOD_RCTRL + KMOD_LALT  + KMOD_RALT) = KMOD_LALT) then
+            if (SDL_GetModState and (KMOD_LSHIFT + KMOD_RSHIFT + LCTRL_MODIFIER + RCTRL_MODIFIER + KMOD_LALT  + KMOD_RALT) = KMOD_LALT) then
             begin
               if SwitchVideoMode(Mode_Fullscreen) = Mode_Fullscreen then Ini.FullScreen := 1
               else Ini.FullScreen := 0;
@@ -523,6 +568,12 @@ begin
 
           // remap the "keypad enter" key to the "standard enter" key
           if (Event.key.keysym.sym = SDLK_KP_ENTER) then Event.key.keysym.sym := SDLK_RETURN;
+
+          // ignore auto-repeat of confirm/back keys: a held (or, on some Wayland
+          // compositors, falsely repeated) Enter/Escape must not trigger the next screen
+          if (Event.type_ = SDL_KEYDOWN) and (Event.key._repeat <> 0) and
+             ((Event.key.keysym.sym = SDLK_RETURN) or (Event.key.keysym.sym = SDLK_ESCAPE)) then
+            Continue;
 
           if not Assigned(Display.NextScreen) then
           begin //drop input when changing screens
@@ -542,7 +593,7 @@ begin
 
             // if print is pressed -> make screenshot and save to screenshot path
             if (SimKey = SDLK_SYSREQ) or (SimKey = SDLK_PRINTSCREEN) then
-              Display.SaveScreenShot
+              Display.HandleSDLScreenshotKey(SimKey, Event.key.keysym._mod)
             // if there is a visible popup then let it handle input instead of underlying screen
             // shoud be done in a way to be sure the topmost popup has preference (maybe error, then check)
             else if (ScreenPopupError <> nil) and (ScreenPopupError.Visible) then

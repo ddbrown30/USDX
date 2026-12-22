@@ -113,7 +113,6 @@ type
 
 var
   Screen:         PSDL_Window;
-  LoadingThread:  PSDL_Thread;
   Mutex:          PSDL_Mutex;
 
   CurrentWindowMode:      FullscreenModes;
@@ -284,16 +283,11 @@ const
   Skin_P1_LinesG = 0.5;
   Skin_P1_LinesB = 0.5;
 
-  Skin_P2_LinesR = 0.5; // 1 0.6 0.6
-  Skin_P2_LinesG = 0.5;
-  Skin_P2_LinesB = 0.5;
-
   Skin_P1_NotesB = 250;
   Skin_P2_NotesB = 430; // 430 / 300
 
 procedure Initialize3D (Title: string);
 procedure Finalize3D;
-procedure Reinitialize3D;
 
 procedure LoadTextures;
 procedure LoadSingScreenTextures(ForceReload: boolean = false);
@@ -303,7 +297,8 @@ procedure LoadLoadingScreen;
 procedure LoadScreens(Title: string);
 procedure UnloadScreens;
 
-function LoadingThreadFunction: integer;
+procedure RequestSongReload;
+procedure ReloadSongsIfRequested;
 
 procedure UpdateResolution;
 procedure UpdateVideoMode;
@@ -326,7 +321,9 @@ uses
   Math,
   UDisplay,
   UCommandLine,
+  UMenu,
   UPathUtils,
+  UPlaylist,
   UThemes;
 
 var
@@ -535,7 +532,6 @@ const
 procedure Initialize3D (Title: string);
 var
   Icon: PSDL_Surface;
-  MaxTextureSize: integer;
   DisplayIndex: integer;
   DisplayMode: TSDL_DisplayMode;
 begin
@@ -551,14 +547,22 @@ begin
   Renderer.DepthTest := true;
   Renderer.SetOrthographicProjection(0, RenderW, RenderH, 0, -1, 100);
   Renderer.VSync := true;
-  SDL_ShowWindow(screen);
-  if (CurrentWindowMode = Mode_Borderless) then
+
+  // Borderless fullscreen and windows were started with SDL_WINDOW_HIDDEN flag to avoid flickers during OpenGL
+  // initialization, they need to be shown to the user after the OpenGL context is successfully created
+  if ((CurrentWindowMode = Mode_Borderless) or (CurrentWindowMode = Mode_Windowed)) then
   begin
-    SDL_SetWindowFullscreen(screen, SDL_WINDOW_FULLSCREEN_DESKTOP);
-    DisplayIndex := SDL_GetWindowDisplayIndex(screen);
-    if (DisplayIndex >= 0 ) and (SDL_GetDesktopDisplayMode(DisplayIndex, @DisplayMode) = 0) then
-      OnWindowResized(DisplayMode.w, DisplayMode.h);
-  end;
+    SDL_ShowWindow(screen);
+    if (CurrentWindowMode = Mode_Borderless) then
+    begin
+      SDL_SetWindowFullscreen(screen, SDL_WINDOW_FULLSCREEN_DESKTOP);
+      DisplayIndex := SDL_GetWindowDisplayIndex(screen);
+      if (DisplayIndex >= 0 ) and (SDL_GetDesktopDisplayMode(DisplayIndex, @DisplayMode) = 0) then
+        OnWindowResized(DisplayMode.w, DisplayMode.h);
+    end
+  end
+  else
+    SDL_SetWindowFullscreen(screen, SDL_WINDOW_FULLSCREEN);
 
 
   // load icon image (must be 32x32 for win32)
@@ -647,11 +651,6 @@ begin
   SDL_QuitSubSystem(SDL_INIT_VIDEO);
 end;
 
-procedure Reinitialize3D;
-begin
-  InitializeScreen;
-end;
-
 procedure InitializeScreen;
 var
   S:      string;
@@ -731,7 +730,7 @@ NoDoubledResolution:
     Log.LogStatus('Set Video Mode...   Fullscreen', 'SDL_SetVideoMode');
     CurrentWindowMode := Mode_Fullscreen;
     screen := SDL_CreateWindow('UltraStar Deluxe loading...',
-              SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, SDL_WINDOW_OPENGL or SDL_WINDOW_FULLSCREEN or SDL_WINDOW_RESIZABLE or SDL_WINDOW_HIDDEN);
+              SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, SDL_WINDOW_OPENGL or SDL_WINDOW_FULLSCREEN or SDL_WINDOW_RESIZABLE);
   end
   else
   begin
@@ -1079,10 +1078,72 @@ begin
   SDL_SetWindowTitle(Screen, PChar(Title));
 end;
 
-function LoadingThreadFunction: integer;
+var
+  SongReloadRequested: boolean = false;
+
+// The reload is done later by the main loop, because it frees ScreenSong
+// and the request comes from its input handling.
+procedure RequestSongReload;
 begin
-  LoadScreens(USDXVersionStr);
-  Result:= 1;
+  SongReloadRequested := true;
+end;
+
+procedure ShowScreenAfterSongReload(Screen: PMenu);
+begin
+  Display.CurrentScreen := Screen;
+  Screen^.OnShow;
+  Screen^.OnShowFinish;
+  Screen^.ShowFinish := true;
+end;
+
+procedure ReloadSongsIfRequested;
+var
+  FromSongScreen: boolean;
+  SongScreenState: TSongScreenState;
+begin
+  if not SongReloadRequested or (Display = nil) then
+    Exit;
+
+  // wait until a screen transition is finished
+  if Assigned(Display.NextScreen) or Assigned(Display.NextScreenWithCheck) then
+    Exit;
+
+  SongReloadRequested := false;
+
+  FromSongScreen := (Display.CurrentScreen = @ScreenSong);
+  if not (FromSongScreen or (Display.CurrentScreen = @ScreenMain)) then
+    Exit;
+
+  if FromSongScreen then
+  begin
+    SongScreenState := ScreenSong.SaveState;
+    ScreenSong.OnHide; // stops the music and video preview
+  end;
+
+  Display.CurrentScreen := @ScreenLoading;
+  ScreenLoading.OnShow;
+
+  // same procedure as after changing the song sorting in the options
+  FreeAndNil(ScreenSong);
+  Songs.ReloadSongList;
+  // TScreenSong.Create modifies Theme.Song (list row positions), reset it
+  Theme.ThemeSongReload;
+  ScreenSong := TScreenSong.Create;
+
+  // the playlists store indices into CatSongs
+  if (PlaylistMan <> nil) then
+    PlaylistMan.SongListReloaded;
+
+  ScreenLoading.OnHide;
+
+  // the song selection cannot be shown without songs
+  if FromSongScreen and (Songs.SongList.Count > 0) then
+  begin
+    ShowScreenAfterSongReload(@ScreenSong);
+    ScreenSong.RestoreState(SongScreenState);
+  end
+  else
+    ShowScreenAfterSongReload(@ScreenMain);
 end;
 
 procedure UnloadScreens;

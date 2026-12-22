@@ -1,7 +1,7 @@
 # UltraStar Deluxe
 
 [![Build Status](https://github.com/UltraStar-Deluxe/USDX/actions/workflows/main.yml/badge.svg)](https://github.com/UltraStar-Deluxe/USDX/actions/workflows/main.yml)
-[![License](https://img.shields.io/badge/license-GPLv2-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-GPL--2.0--or--later-blue.svg)](LICENSE)
 
 Official Project Website: https://usdx.eu/
 
@@ -42,16 +42,9 @@ The [documentation](https://usdx.eu/docs/) contains more information on:
 * [Customization](https://usdx.eu/docs/customization/)
 
 ### 5. Compiling
-There are two main ways to compile the game:
-
-1. Lazarus IDE
-2. `./autogen.sh && ./configure [--enable-debug] && make`
-
-The executable will be `game/ultrastardx[.exe]`.
+The game has an Autotools-based buildsystem and can be compiled by running `./autogen.sh && ./configure [--enable-debug] && make`. The executable will be `game/ultrastardx[.exe]`.
 
 For extended information, dependencies, OS-specific notes and configure flags, see [COMPILING.md](COMPILING.md).
 
 ### 6. Making a release
-See [RELEASING.md](RELEASING.md)
-
-Other useful documents for maintainers: [pipeline info](PIPELINE.md).
+See [RELEASING.md](RELEASING.md).

@@ -10,8 +10,7 @@ Generally, you don't need to look at commits that aren't in the git history, but
 A git version of this SVN can be found in the [legacy-sourceforge-svn-mirror](https://github.com/UltraStar-Deluxe/legacy-sourceforge-svn-mirror) repository.
 
 ### General information:
-- Freepascal 3 and Lazarus 1.6 are strongly suggested for development
-- Yes, Lazarus is not a good integrated development environment, but it is the best you get which also supports debugging and trial&error development for objective pascal. After some time you get used to it and you'll start to eventually even like it. Add buttons for compile, run and stop to the toolbar of the code window. Project -> Project Inspector is what shows you the various files of the project. Enable "show directory hierarchy" in the Project Inspector window. General usage is quite similar to eclipse (hold ctrl + click on a word to go to ist declaration; right click menu for jumping to certain places,…)
+- Freepascal 3.0.0 or later is required for development
 - Please use CamelCase naming. Classes/Units/Types/Functions should start with a capital letter and constants/values/instances should start with small letters
 - You can use Windows or Linux or macOS for development just fine. See readme.md for Linux / macOS install instructions.
 - As soon as whatever you changed works somewhat and doesn't break much of general gameplay, please commit it to the  git code repository. If you work on bigger parts, please use a separate branch and commit your changes there often, so that your work in progress is visible. No one will judge you on work-in-progress code quality - we don't get paid for this so screw the other people if they complain ;-) .
@@ -33,10 +32,11 @@ Have fun and enjoy working on a game that easily can hit 5.000 downloads in a we
   `BASE_REF=origin/main make whitespace-check`
 
 ### About the engine / used libraries:
-- **SDL2** is used as general framework for spawning the window, getting keyboard / other input, and getting microphone and speaker device lists stuff. SDL2 also gets the OpenGL context for the window for us.
+- **SDL2** is used as general framework for spawning the window, getting keyboard / other input, and getting microphone and speaker device lists stuff. SDL2 also gets the OpenGL context for the window for us, plays the audio and records the microphones (default audio input).
+- **PortAudio** (optional) provides additional audio inputs the user can select in Options » Record (WASAPI/ASIO, ALSA/JACK, Core Audio). Only one audio input runs at a time; switching fully stops the old one first. Settings per input are stored in `config.ini` sections `[Record.<input>]`.
 - **OpenGL** is used for all the graphics drawing + rendering stuff. Currently, this is using OpenGL 2.0 and later or OpenGL ES 2.0 and later.
 - **projectM** is used for visualisation.
-- **ffmpeg** is used for most video and audio stuff. On Windows, the bass library is used for playing mp3 files because of licensing issues of mp3 codecs.
+- **ffmpeg** is used for decoding video and audio files.
 - **OpenCV** videoio is used for getting images from the webcam.
 - **sqlite** is used for creating and accessing databases to store song scores and already scanned songs. Remember that changing database setup will require adding an automatic upgrade script or resetting the database file for all users and loosing ist content.
 

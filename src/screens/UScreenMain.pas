@@ -116,6 +116,11 @@ begin
         UGraphic.LoadScreens(USDXVersionStr);
       end;
 
+      SDLK_F5: begin
+        RequestSongReload;
+        Exit;
+      end;
+
       SDLK_T: begin
         FadeTo(@ScreenStatMain, SoundLib.Start);
         Exit;
@@ -329,6 +334,12 @@ begin
     begin
       WantSoftwareRenderingMsg := false;
       ScreenPopupError.ShowPopup(Language.Translate('ERROR_SOFTWARE_RENDERING'));
+    end
+    // e.g. the configured audio input did not start and another one is used
+    else if (AudioInputMessage <> '') then
+    begin
+      ScreenPopupError.ShowPopup(AudioInputMessage);
+      AudioInputMessage := '';
     end;
   end;
 end;
