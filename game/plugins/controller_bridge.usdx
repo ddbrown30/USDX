@@ -19,6 +19,11 @@
 --
 --   The external process polls for response.txt, reads it, deletes it.
 --
+--   Playback commands work the same way through their own pair of
+--   files, so they can't collide with a play request:
+--   command.txt holds a command name ("toggle_vocals") and the answer
+--   ("OK" or "FAIL") goes to command_response.txt.
+--
 --   Separately, once per drawn frame this script also checks
 --   Usdx.Song.NowPlaying() and, whenever it changes, atomically
 --   rewrites plugins/controller_bridge/now_playing.txt to either:
@@ -34,6 +39,10 @@ local REQUEST_FILE = BRIDGE_DIR .. '/request.txt'
 local REQUEST_PROCESSING_FILE = BRIDGE_DIR .. '/request.processing.txt'
 local RESPONSE_TMP_FILE = BRIDGE_DIR .. '/response.txt.tmp'
 local RESPONSE_FILE = BRIDGE_DIR .. '/response.txt'
+local COMMAND_FILE = BRIDGE_DIR .. '/command.txt'
+local COMMAND_PROCESSING_FILE = BRIDGE_DIR .. '/command.processing.txt'
+local COMMAND_RESPONSE_TMP_FILE = BRIDGE_DIR .. '/command_response.txt.tmp'
+local COMMAND_RESPONSE_FILE = BRIDGE_DIR .. '/command_response.txt'
 local NOW_PLAYING_TMP_FILE = BRIDGE_DIR .. '/now_playing.txt.tmp'
 local NOW_PLAYING_FILE = BRIDGE_DIR .. '/now_playing.txt'
 
@@ -121,8 +130,36 @@ function PollNowPlaying()
   end
 end
 
+function PollForCommand()
+  if not file_exists(COMMAND_FILE) then
+    return;
+  end
+
+  os.remove(COMMAND_PROCESSING_FILE);
+  if not os.rename(COMMAND_FILE, COMMAND_PROCESSING_FILE) then
+    return;
+  end
+
+  local command = read_file(COMMAND_PROCESSING_FILE);
+  os.remove(COMMAND_PROCESSING_FILE);
+  command = command:gsub('%s+', '');
+
+  local success = false;
+  if command == 'toggle_vocals' then
+    success = Usdx.Song.ToggleVocals();
+  end
+
+  local f = io.open(COMMAND_RESPONSE_TMP_FILE, 'w');
+  f:write(success and 'OK' or 'FAIL');
+  f:close();
+
+  os.remove(COMMAND_RESPONSE_FILE);
+  os.rename(COMMAND_RESPONSE_TMP_FILE, COMMAND_RESPONSE_FILE);
+end
+
 function PollForRequest()
   PollNowPlaying();
+  PollForCommand();
 
   if not file_exists(REQUEST_FILE) then
     return;

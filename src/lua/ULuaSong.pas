@@ -22,6 +22,11 @@
  *     The title/artist of the song currently on the sing screen, or
  *     nil whenever the sing screen isn't the active screen (song
  *     select, scoring, party menus, etc).
+ *
+ *   Song.ToggleVocals()    -> boolean
+ *     Same as pressing K on the sing screen. Returns false, doing
+ *     nothing, if the sing screen isn't active or the current song has
+ *     no instrumental track.
  *}
 
 unit ULuaSong;
@@ -39,12 +44,14 @@ uses ULua;
 function ULuaSong_CanPlay(L: Plua_State): Integer; cdecl;
 function ULuaSong_Play(L: Plua_State): Integer; cdecl;
 function ULuaSong_NowPlaying(L: Plua_State): Integer; cdecl;
+function ULuaSong_ToggleVocals(L: Plua_State): Integer; cdecl;
 
 const
-  ULuaSong_Lib_f: array [0..3] of lual_reg = (
+  ULuaSong_Lib_f: array [0..4] of lual_reg = (
     (name:'CanPlay'; func:ULuaSong_CanPlay),
     (name:'Play'; func:ULuaSong_Play),
     (name:'NowPlaying'; func:ULuaSong_NowPlaying),
+    (name:'ToggleVocals'; func:ULuaSong_ToggleVocals),
     (name:nil; func:nil)
   );
 
@@ -52,6 +59,7 @@ implementation
 uses
   UDisplay,
   UGraphic,
+  UMusic,
   USongs,
   USong,
   UNote,
@@ -135,6 +143,22 @@ begin
 
   lua_pushString(L, PChar(CurrentSong.Artist));
   lua_setField(L, -2, 'artist');
+end;
+
+function ULuaSong_ToggleVocals(L: Plua_State): Integer; cdecl;
+begin
+  Lua_ClearStack(L);
+  Result := 1;
+
+  if (Display.CurrentScreen <> @ScreenSing) or
+     (not AudioPlayback.HasInstrumentalTrack) then
+  begin
+    lua_pushBoolean(L, false);
+    Exit;
+  end;
+
+  AudioPlayback.ToggleKaraoke;
+  lua_pushBoolean(L, true);
 end;
 
 end.
