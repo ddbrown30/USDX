@@ -17,7 +17,7 @@ REM Tells build.bat this is a chained call, so it skips its own
 REM "press any key" pause - we want one continuous run, not a stop
 REM halfway through.
 set "USDX_BUILD_CHAINED=1"
-call "%REPO_ROOT%build.bat"
+call "%REPO_ROOT%build_msys2.bat"
 set "USDX_BUILD_CHAINED="
 
 if errorlevel 1 exit /b 1

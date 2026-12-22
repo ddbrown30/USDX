@@ -218,7 +218,7 @@ task_portaudio() {
 	start_build portaudio PortAudio || return 0
 	# The ASIO SDK zip also contains logo files with non-ASCII names; extract only what PortAudio needs.
 	rm -rf "$SRC/asiosdk"
-	unzip -q "$SRC/dl/ASIO-SDK_2.3.4_2025-10-15.zip" 'ASIOSDK/common/*' 'ASIOSDK/host/*' 'ASIOSDK/LICENSE.txt' -d "$SRC/asiosdk"
+	unzip -q "$SRC/dl/ASIO-SDK_2.3.4_2025-10-15.zip" 'ASIOSDK/common/*' 'ASIOSDK/host/*' 'ASIOSDK/host/pc/*' 'ASIOSDK/LICENSE.txt' -d "$SRC/asiosdk"
 	# USDX offers WASAPI and ASIO only; leaving out MME, DirectSound and WDM-KS
 	# keeps Pa_Initialize fast and avoids listing every device several times.
 	cmake -S . -B build \
